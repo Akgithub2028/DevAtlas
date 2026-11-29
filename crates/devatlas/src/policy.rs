@@ -237,8 +237,9 @@ pub fn kind(path: &Path) -> &'static str {
         .unwrap_or("")
         .to_ascii_lowercase();
     match ext.as_str() {
-        "rs" | "py" | "go" | "js" | "jsx" | "ts" | "tsx" | "c" | "cpp" | "h" | "sh" | "bash"
-        | "lua" | "rb" | "java" | "sql" | "cs" | "svelte" => "code",
+        "rs" | "py" | "go" | "js" | "jsx" | "ts" | "tsx" | "c" | "cpp" | "cc" | "cxx" | "hpp"
+        | "hh" | "hxx" | "mjs" | "cjs" | "h" | "sh" | "bash" | "lua" | "rb" | "java" | "sql"
+        | "cs" | "svelte" => "code",
         "yaml" | "yml" | "toml" | "json" | "ini" | "xml" | "cfg" | "conf" => "config",
         "log" => "log",
         "txt" | "md" | "rst" | "csv" | "tsv" => "text",

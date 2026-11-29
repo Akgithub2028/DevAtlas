@@ -71,6 +71,7 @@ pub(crate) struct Fields {
     pub path: Field,
     pub body: Field,
     pub symbols: Field,
+    pub anchor_name: Field,
     pub literal: Field,
 }
 
@@ -91,6 +92,7 @@ impl Fields {
             path: schema.add_text_field("path", TEXT),
             body: schema.add_text_field("body", TEXT),
             symbols: schema.add_text_field("symbols", TEXT),
+            anchor_name: schema.add_text_field("anchor_name", STRING),
             literal: schema.add_text_field(
                 "literal",
                 TextOptions::default().set_indexing_options(
@@ -270,7 +272,7 @@ impl Projector {
         let updating = |projector: &mut Self| -> Result<()> {
             let mut doc = db.prepare(
                 "SELECT f.root,f.name,f.shown,f.kind,f.ext,f.mtime,f.rev,
-                CASE WHEN e.body<>'' THEN r.body || char(10) || e.body ELSE r.body END
+                CASE WHEN e.body<>'' THEN r.body || char(10) || e.body ELSE r.body END,e.anchors
                 FROM files f JOIN revisions r ON r.id=f.id AND r.rev=f.rev
                 LEFT JOIN enrichments e ON e.id=f.id AND e.rev=f.rev
                 JOIN roots ON roots.id=f.root AND roots.coverage!='revoked' WHERE f.id=?1",
@@ -306,6 +308,16 @@ impl Projector {
                     document.add_text(f.literal, body.to_lowercase());
                     if kind == "code" {
                         document.add_text(f.symbols, identifiers(&body));
+                        let spans =
+                            serde_json::from_str::<Vec<crate::enrichment::Span>>(&doc.text(8))
+                                .unwrap_or_default();
+                        for span in spans {
+                            let anchor = span.anchor;
+                            document.add_text(
+                                f.anchor_name,
+                                format!("{}:{}", anchor.kind, anchor.symbol.to_lowercase()),
+                            );
+                        }
                     }
                     document.add_text(f.body, body);
                 }

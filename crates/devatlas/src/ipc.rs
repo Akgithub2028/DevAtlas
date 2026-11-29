@@ -212,6 +212,7 @@ message!(Location,
     5 => line: int, 6 => column: int, 7 => start_ms: int, 8 => end_ms: int,
     9 => x: int, 10 => y: int, 11 => width: int, 12 => height: int,
     13 => confidence: int, 14 => symbol: text, 15 => oid: text,
+    16 => end_line: int, 17 => end_column: int,
 );
 message!(RootInfo,
     1 => id: text, 2 => workspace: text, 3 => path: bytes, 4 => coverage: text,

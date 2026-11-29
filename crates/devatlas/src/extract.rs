@@ -12,6 +12,7 @@ const PAGE_LIMIT: u32 = 24;
 const SCAN_LIMIT: usize = 4;
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
 pub(crate) struct Anchor {
     pub kind: String,
     pub page: u32,
@@ -19,6 +20,8 @@ pub(crate) struct Anchor {
     pub index: u32,
     pub line: u32,
     pub column: u32,
+    pub end_line: u32,
+    pub end_column: u32,
     pub start_ms: u64,
     pub end_ms: u64,
     pub bbox: [u32; 4],
@@ -87,6 +90,7 @@ impl Input<'_> {
 
 pub(crate) fn supported(kind: &str, path: &Path) -> bool {
     match kind {
+        "code" => crate::code::supported(path),
         "pdf" | "audio" | "video" | "notebook" => true,
         "image" => path.extension().and_then(|s| s.to_str()).is_some_and(|s| {
             matches!(
@@ -102,9 +106,11 @@ pub(crate) fn run(
     kind: &str,
     input: &Input<'_>,
     notebook_outputs: bool,
+    path: &Path,
 ) -> Result<Extraction, Error> {
     match kind {
         "pdf" => pdf(input),
+        "code" => crate::code::extract(path, input),
         "notebook" => crate::notebook::extract(input, notebook_outputs),
         "audio" | "video" => crate::media::extract(input, kind),
         "image" => {

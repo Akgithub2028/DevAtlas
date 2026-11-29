@@ -1,4 +1,5 @@
 pub mod catalog;
+mod code;
 mod enrichment;
 mod extract;
 pub mod ipc;

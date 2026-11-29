@@ -214,7 +214,7 @@ impl Query {
                     match token.split_once(':') {
                         Some((
                             key @ ("name" | "path" | "kind" | "ext" | "project" | "after"
-                            | "before"),
+                            | "before" | "symbol" | "import"),
                             value,
                         )) => {
                             if value.is_empty() {
@@ -448,6 +448,9 @@ fn candidate_query(
             "kind" => projection::term(fields.kind, &value),
             "ext" => projection::term(fields.ext, value.trim_start_matches('.')),
             "project" => continue,
+            "symbol" | "import" => {
+                projection::term(fields.anchor_name, &format!("{}:{value}", filter.key))
+            }
             "after" | "before" => {
                 let time = timestamp(&value)
                     .ok_or(Failure("invalid_query", "use YYYY-MM-DD or Unix seconds"))?;
@@ -559,19 +562,30 @@ fn candidate(
             .iter()
             .find_map(|term| find_text(body, term, true)),
     };
+    let selectors: Vec<_> = context
+        .query
+        .filters
+        .iter()
+        .filter(|f| matches!(f.key.as_str(), "symbol" | "import"))
+        .collect();
     let found = locate(&body);
     let mut spans = spans(stmt);
     if !spans.is_empty() {
         let extracted = stmt.text(15);
         for (index, span) in spans.drain(..).enumerate() {
             if let Some(chunk) = extracted.get(span.start..span.end) {
-                if let Some(matched) = locate(chunk) {
+                let matched = locate(chunk);
+                let selected = selectors.iter().all(|f| {
+                    f.key == span.anchor.kind
+                        && f.value.to_lowercase() == span.anchor.symbol.to_lowercase()
+                });
+                if selected && (matched.is_some() || !selectors.is_empty()) {
                     return Ok(Some(enriched_hit(
                         stmt,
                         root,
                         relative,
                         chunk,
-                        Some(matched),
+                        matched,
                         index,
                         span.anchor,
                     )));
@@ -579,7 +593,7 @@ fn candidate(
             }
         }
     }
-    if req.mode != ipc::LEXICAL && found.is_none() {
+    if !selectors.is_empty() || (req.mode != ipc::LEXICAL && found.is_none()) {
         return Ok(None);
     }
     Ok(Some(to_hit(stmt, root, relative, &body, found)))
@@ -702,6 +716,8 @@ fn enriched_hit(
         confidence: anchor.confidence.into(),
         symbol: anchor.symbol,
         oid: anchor.oid,
+        end_line: anchor.end_line.into(),
+        end_column: anchor.end_column.into(),
     });
     hit
 }

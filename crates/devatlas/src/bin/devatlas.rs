@@ -364,6 +364,7 @@ fn print_response(response: &Response, op: u64, json: bool) {
                 "line": l.line, "column": l.column, "start_ms": l.start_ms, "end_ms": l.end_ms,
                 "bbox": [l.x, l.y, l.width, l.height], "confidence": l.confidence,
                 "symbol": l.symbol, "oid": l.oid,
+                "end_line": l.end_line, "end_column": l.end_column,
             }));
                 serde_json::json!({
                     "id": h.id, "root": h.root, "workspace": h.workspace,

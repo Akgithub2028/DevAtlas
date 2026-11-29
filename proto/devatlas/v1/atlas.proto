@@ -73,6 +73,8 @@ message Location {
   uint64 confidence = 13;
   string symbol = 14;
   string oid = 15;
+  uint64 end_line = 16;
+  uint64 end_column = 17;
 }
 
 message RootInfo {
