@@ -2,7 +2,12 @@ use super::{
     runs::{self, Version},
     store,
 };
-use crate::{ipc::Locations, linux, sqlite::Value::*};
+use crate::{
+    catalog,
+    ipc::Locations,
+    linux,
+    sqlite::{Db, Value::*},
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -14,6 +19,7 @@ use std::{
 
 const MAX_FILES: i64 = 220;
 const MAX_HASHED: u64 = 256 * 1024 * 1024;
+const KIND: &str = "storage_plan";
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 struct FileVersion {
@@ -121,11 +127,129 @@ fn protected_paths(locations: &Locations, root: &str) -> io::Result<BTreeSet<Str
     Ok(paths)
 }
 
-pub(super) fn command(locations: &Locations, args: Vec<OsString>) -> io::Result<()> {
-    match args.as_slice() {
-        [verb, root] if verb == "review" => {
-            review(locations, root.to_str().ok_or(io::ErrorKind::InvalidInput)?)
+#[derive(Deserialize, Serialize)]
+struct Plan {
+    id: String,
+    root: String,
+    expires_utc_ms: i64,
+    keeper: FileVersion,
+    moves: Vec<FileVersion>,
+    estimated_upper_bound: u64,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Review {
+    schema: u32,
+    hash: String,
+    plan: Plan,
+    journal: Vec<MoveState>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum MoveState {
+    Pending,
+    Started,
+    Trashed,
+    Conflict,
+    Restored,
+}
+
+fn hash(plan: &Plan) -> io::Result<String> {
+    Ok(blake3::hash(&serde_json::to_vec(plan)?)
+        .to_hex()
+        .to_string())
+}
+
+fn preview(
+    locations: &Locations,
+    db: &Db,
+    root: &str,
+    keeper: &str,
+    paths: &[&str],
+) -> io::Result<()> {
+    if paths.is_empty()
+        || paths.len() > 16
+        || paths.iter().any(|path| *path == keeper)
+        || paths.iter().collect::<BTreeSet<_>>().len() != paths.len()
+    {
+        return Err(store::error(
+            "choose one distinct keeper and between one and sixteen unique moves",
+        ));
+    }
+    let dir = store::root(locations, root)?.open()?;
+    let keeper = inspect(&dir, keeper)?;
+    if keeper.revision.bytes > MAX_HASHED / (paths.len() as u64 + 1) {
+        return Err(store::error("storage plan exceeds the hashing budget"));
+    }
+    let protected = protected_paths(locations, root)?;
+    let mut moves = Vec::new();
+    let mut estimate = 0u64;
+    for path in paths {
+        if protected.contains(*path) {
+            return Err(store::error(
+                "selected file is a protected snapshot or lineage anchor",
+            ));
         }
-        _ => Err(store::error("usage: devatlas storage review ROOT")),
+        let file = inspect(&dir, path)?;
+        if file.revision.digest != keeper.revision.digest
+            || file.revision.bytes != keeper.revision.bytes
+        {
+            return Err(store::error(
+                "each selected file must exactly match the retained file",
+            ));
+        }
+        if file.links == 1
+            && (file.revision.dev, file.revision.ino) != (keeper.revision.dev, keeper.revision.ino)
+        {
+            estimate = estimate.saturating_add(file.allocated);
+        }
+        moves.push(file);
+    }
+    let plan = Plan {
+        id: catalog::random_id()?,
+        root: root.into(),
+        expires_utc_ms: store::timestamp() + 900_000,
+        estimated_upper_bound: estimate,
+        keeper,
+        moves,
+    };
+    let review = Review {
+        schema: 1,
+        hash: hash(&plan)?,
+        journal: vec![MoveState::Pending; plan.moves.len()],
+        plan,
+    };
+    store::insert(db, KIND, root, &review.plan.id, &review)?;
+    print_review(&review)
+}
+
+fn print_review(review: &Review) -> io::Result<()> {
+    store::print(
+        &serde_json::json!({"review":review,"data_bytes_reclaimed":0,
+        "estimate_basis":"allocated blocks before trash is emptied, excluding shared inode links; other sharing may reduce reclaim"}),
+    )
+}
+
+pub(super) fn command(locations: &Locations, args: Vec<OsString>) -> io::Result<()> {
+    let values = args
+        .iter()
+        .map(|arg| {
+            arg.to_str()
+                .ok_or_else(|| store::error("invalid storage argument"))
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    let db = store::open(locations)?;
+    match values.as_slice() {
+        ["review", root] => review(locations, root),
+        ["plan", root, keep, paths @ ..] => preview(locations, &db, root, keep, paths),
+        ["inspect", id] => {
+            let review: Review = store::get(&db, KIND, id)?;
+            store::root(locations, &review.plan.root)?.open()?;
+            print_review(&review)
+        }
+        _ => Err(store::error(
+            "usage: devatlas storage review ROOT | plan ROOT KEEP MOVE... | inspect PLAN",
+        )),
     }
 }

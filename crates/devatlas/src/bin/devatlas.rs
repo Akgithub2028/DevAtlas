@@ -51,7 +51,7 @@ devatlas vault unlock|lock|status|search ROOT_ID QUERY|purge ROOT_ID --yes
 devatlas workspace capture|list|inspect|export|import|rename|duplicate ...
 devatlas restore plan SNAPSHOT [--fresh DIR] | inspect PLAN | apply|rollback PLAN --approve HASH
 devatlas mcp serve --grant ID | grant create ROOT MINUTES EXCERPT_BYTES [--lineage] | grant list ROOT | grant revoke ID
-devatlas storage review ROOT
+devatlas storage review ROOT | plan ROOT KEEP MOVE... | inspect PLAN
 
 Use devatlasd --foreground when running without systemd.";
 
