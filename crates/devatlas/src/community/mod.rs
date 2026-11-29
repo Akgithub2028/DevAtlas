@@ -1,4 +1,5 @@
 mod artifacts;
+mod backup;
 mod capture;
 mod compose;
 mod editor;
@@ -30,6 +31,7 @@ pub fn command(verb: &str, args: Vec<OsString>) -> io::Result<Option<i32>> {
         "capture" => capture::command(&locations, args).map(|()| None),
         "vault" => vault::command(&locations, args).map(|()| None),
         "workspace" => workspace::command(&locations, args).map(|()| None),
+        "backup" => backup::command(&locations, args).map(|()| None),
         "restore" => restore::command(&locations, args).map(|()| None),
         "mcp" => mcp::command(&locations, args).map(|()| None),
         "storage" => storage::command(&locations, args).map(|()| None),

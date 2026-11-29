@@ -304,6 +304,80 @@ async function showStorage() {
     dialog.present(window);
 }
 
+async function showBackupPreview() {
+    const root = roots.find(item => item.id === selectedRoot) ?? (roots.length === 1 ? roots[0] : null);
+    if (!root)
+        throw new Error('Select an approved workspace to preview its backup');
+    const snapshots = await request(['workspace', 'list', root.id]);
+    const dialog = new Adw.Dialog({title: 'Preview workspace backup', content_width: 610, content_height: 540});
+    const content = new Gtk.Box({orientation: Gtk.Orientation.VERTICAL, spacing: 12,
+        margin_top: 18, margin_bottom: 18, margin_start: 18, margin_end: 18});
+    const choices = new Map();
+    const files = new Map();
+    const logical = GLib.uuid_string_random().replaceAll('-', '');
+    if (snapshots.length)
+        content.append(label('Snapshot metadata'));
+    else
+        content.append(label('This workspace has no saved snapshots.'));
+    for (const snapshot of snapshots) {
+        const option = new Gtk.CheckButton({label: snapshot.label});
+        choices.set(option, snapshot.id);
+        content.append(option);
+    }
+    const fileList = new Gtk.Box({orientation: Gtk.Orientation.VERTICAL, spacing: 4});
+    content.append(fileList);
+    const addFile = new Gtk.Button({label: 'Select a file to include', halign: Gtk.Align.START});
+    addFile.connect('clicked', () => {
+        const directory = Gio.File.new_for_path(root.path);
+        const chooser = new Gtk.FileDialog({title: 'Select a file to include', initial_folder: directory});
+        chooser.open(window, null, (self, result) => {
+            try {
+                const file = self.open_finish(result);
+                const relative = directory.get_relative_path(file);
+                if (!relative)
+                    throw new Error('Select a file within this workspace');
+                if (!files.has(relative)) {
+                    const option = new Gtk.CheckButton({label: relative, active: true});
+                    files.set(relative, option);
+                    fileList.append(option);
+                }
+            } catch (error) {
+                if (!error.matches?.(Gtk.DialogError, Gtk.DialogError.DISMISSED))
+                    toast(error.message);
+            }
+        });
+    });
+    const summary = label('', {wrap: true, selectable: true});
+    const preview = new Gtk.Button({label: 'Calculate backup size', halign: Gtk.Align.START});
+    preview.connect('clicked', async () => {
+        preview.set_sensitive(false);
+        try {
+            const args = ['backup', 'preview', root.id, logical];
+            for (const [option, id] of choices)
+                if (option.get_active())
+                    args.push('--snapshot', id);
+            for (const [path, option] of files)
+                if (option.get_active())
+                    args.push('--file', path);
+            const {selection} = await request(args);
+            const objects = [...selection.metadata, ...selection.explicit_files];
+            summary.set_label([`${objects.length} items · ${GLib.format_size(selection.bytes)}`,
+                ...objects.map(object => `${object.name} · ${GLib.format_size(object.bytes)}`)].join('\n'));
+        } catch (error) {
+            summary.set_label(error.message);
+        } finally {
+            preview.set_sensitive(true);
+        }
+    });
+    for (const widget of [addFile, preview, summary])
+        content.append(widget);
+    const toolbar = new Adw.ToolbarView();
+    toolbar.add_top_bar(new Adw.HeaderBar());
+    toolbar.set_content(new Gtk.ScrolledWindow({child: content, vexpand: true}));
+    dialog.set_child(toolbar);
+    dialog.present(window);
+}
+
 async function showTimeline() {
     await daemonReady;
     const root = roots.find(item => item.id === selectedRoot) ?? (roots.length === 1 ? roots[0] : null);
@@ -728,6 +802,11 @@ async function showSettings() {
     });
     shortcuts.add(shortcut);
     page.add(workspaces);
+    const backup = new Adw.PreferencesGroup({title: 'Workspace backup'});
+    const backupPreview = new Adw.ActionRow({title: 'Preview backup scope', activatable: true});
+    backupPreview.connect('activated', () => showBackupPreview().catch(error => toast(error.message)));
+    backup.add(backupPreview);
+    page.add(backup);
     const hosts = new Adw.PreferencesGroup({title: 'Enrolled SSH hosts'});
     try {
         const enrolled = await request(['remote', 'list']);

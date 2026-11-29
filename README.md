@@ -132,6 +132,16 @@ env_vars = ["XDG_RUNTIME_DIR", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HO
 
 The stdio endpoint exposes scoped search, hit lookup, symbol listing and optional lineage metadata under MCP 2025-11-25. [MCP stdio contract](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) · [Codex MCP setup](https://developers.openai.com/codex/mcp) · [Claude Code MCP setup](https://code.claude.com/docs/en/mcp)
 
+### Backup selection preview
+
+Use **Settings → Workspace backup → Preview backup scope** to choose saved snapshot metadata and any individual files you want to include. The preview shows the selected objects and their sizes. The CLI accepts the local root, a logical root ID for device mapping, and explicit selections.
+
+```sh
+devatlas backup preview ROOT_ID LOGICAL_ROOT_ID --snapshot SNAPSHOT_ID --file src/main.rs
+```
+
+The initial selection is empty. Snapshot selection includes relative locations and workspace metadata. File contents enter a selection only through `--file` or the file chooser. The preview runs locally and returns a digest that changes if a selected version changes.
+
 ## SSH host enrollment
 
 On the Linux host, run the normal per-user `devatlasd` service, add and index the folder, then run `devatlas-remote share ROOT_ID` under the same user. The SSH session needs the same private `XDG_RUNTIME_DIR` and DevAtlas data directories as the daemon. For a background service use the user service's runtime directory, typically `/run/user/UID`. To enforce a smaller index quota on the host, set `DEVATLAS_INDEX_BYTES` in the daemon's service environment.

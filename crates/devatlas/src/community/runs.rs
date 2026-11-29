@@ -24,14 +24,18 @@ pub(super) struct Version {
 }
 
 pub(super) fn version(root: &File, path: &str) -> io::Result<Version> {
+    version_bounded(root, path, MAX_HASH_BYTES)
+}
+
+pub(super) fn version_bounded(root: &File, path: &str, max_bytes: u64) -> io::Result<Version> {
     let file = store::file(root, path, false)?;
     let first = linux::Stamp::from(file.metadata()?);
-    if first.size as u64 > MAX_HASH_BYTES {
+    if first.size as u64 > max_bytes {
         return Err(store::error("file exceeds hashing budget"));
     }
     let mut hash = blake3::Hasher::new();
     let bytes = io::copy(
-        &mut io::Read::take(linux::readable(&file)?, MAX_HASH_BYTES + 1),
+        &mut io::Read::take(linux::readable(&file)?, max_bytes + 1),
         &mut hash,
     )?;
     let current = store::file(root, path, false)?;
