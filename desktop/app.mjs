@@ -7,6 +7,7 @@ import Pango from 'gi://Pango';
 
 import {APP, fileUri, flatpak, hostCall, request, startDaemon} from './client.mjs';
 import {bindShortcut} from './shortcuts.mjs';
+import {playFrom} from './media.mjs';
 
 const modes = ['Lexical', 'Hybrid', 'Semantic', 'Literal', 'Regex'];
 const flags = [[], ['--hybrid'], ['--semantic'], ['--literal'], ['--regex']];
@@ -247,24 +248,8 @@ function showPreview(hit, png) {
             play.connect('clicked', async () => {
                 try {
                     const live = (await request(['resolve', hit.id])).hits[0];
-                    const file = Gio.File.new_for_uri(fileUri(live.path_bytes));
-                    const media = Gtk.MediaFile.new_for_file(file);
-                    const position = (live.location?.start_ms || 0) * 1000;
-                    const video = new Gtk.Video({media_stream: media, height_request: 260});
-                    content.append(video);
-                    const seek = () => {
-                        if (media.is_prepared()) {
-                            if (position && !media.is_seekable()) {
-                                toast('This media stream cannot seek on this system.');
-                            } else {
-                                media.seek(position);
-                            }
-                            media.play();
-                        }
-                    };
-                    media.connect('notify::prepared', seek);
-                    media.connect('notify::error', () => toast(media.get_error()?.message || 'Media unavailable'));
-                    seek();
+                    const media = playFrom(fileUri(live.path_bytes), live.location?.start_ms || 0, toast);
+                    content.append(new Gtk.Video({media_stream: media, height_request: 260}));
                     play.set_sensitive(false);
                 } catch (error) {
                     toast(error.message);
