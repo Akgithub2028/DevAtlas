@@ -1,4 +1,4 @@
-use super::store;
+use super::{repository, store, tools};
 use crate::{catalog, ipc::Locations, linux};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -70,8 +70,87 @@ pub(super) struct Run {
     pub duration_ms: Option<u64>,
     pub exit_code: Option<i32>,
     pub signal: Option<i32>,
+    #[serde(default)]
+    pub context: Context,
     pub inputs: Vec<Observation>,
     pub outputs: Vec<Observation>,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+pub(super) struct Context {
+    pub repository: Option<repository::Revision>,
+    pub lockfiles: Vec<Observation>,
+    pub program_family: Option<String>,
+    pub argv_items: usize,
+    pub trusted_runtime_version: Option<String>,
+    pub environment_references: Vec<String>,
+}
+
+fn context(root: &catalog::Root, dir: &File, cwd: &str, argv: &[OsString]) -> Context {
+    let family = std::path::Path::new(&argv[0])
+        .file_name()
+        .and_then(|s| s.to_str())
+        .filter(|name| {
+            [
+                "sh", "bash", "cargo", "rustc", "python3", "node", "git", "make",
+            ]
+            .contains(name)
+        });
+    let runtime = family
+        .filter(|name| ["python3", "node", "git", "rustc"].contains(name))
+        .and_then(|name| {
+            let absolute = format!("/usr/bin/{name}");
+            // A version probe describes only this fixed system runtime.
+            if argv[0] != absolute.as_str() {
+                return None;
+            }
+            let output =
+                tools::bounded(Command::new(absolute).env_clear().arg("--version"), 2, 256).ok()?;
+            let text = std::str::from_utf8(&output.bytes).ok()?.trim();
+            (output.status.success() && !text.chars().any(char::is_control))
+                .then(|| text.to_owned())
+        });
+    let names = [
+        "Cargo.lock",
+        "package-lock.json",
+        "pnpm-lock.yaml",
+        "yarn.lock",
+        "uv.lock",
+        "poetry.lock",
+        "pixi.lock",
+        "requirements.txt",
+        "go.sum",
+    ];
+    let lockfiles = names
+        .into_iter()
+        .filter_map(|name| {
+            let path = if cwd == "." {
+                name.into()
+            } else {
+                format!("{cwd}/{name}")
+            };
+            let before = Some(version(dir, &path).ok()?);
+            Some(Observation {
+                path,
+                before,
+                after: None,
+            })
+        })
+        .collect();
+    Context {
+        repository: repository::Repository::find(root, cwd)
+            .and_then(|repo| repo.revision())
+            .ok(),
+        lockfiles,
+        program_family: family.map(str::to_owned),
+        argv_items: argv.len(),
+        trusted_runtime_version: runtime,
+        environment_references: ["VIRTUAL_ENV", "CONDA_PREFIX", "PIXI_ENVIRONMENT_NAME"]
+            .into_iter()
+            .filter(|name| std::env::var_os(name).is_some())
+            .map(str::to_owned)
+            .collect(),
+    }
 }
 
 struct Options {
@@ -192,7 +271,8 @@ impl Drop for Signals {
 
 pub(super) fn execute(locations: &Locations, args: Vec<OsString>) -> io::Result<i32> {
     let options = Options::parse(args)?;
-    let dir = store::root(locations, &options.root)?.open()?;
+    let root = store::root(locations, &options.root)?;
+    let dir = root.open()?;
     let cwd = store::file(&dir, &options.cwd, true)?;
     let db = store::open(locations)?;
     recover(locations, &db)?;
@@ -203,6 +283,7 @@ pub(super) fn execute(locations: &Locations, args: Vec<OsString>) -> io::Result<
         schema: 1,
         id,
         root: options.root,
+        context: context(&root, &dir, &options.cwd, &options.argv),
         cwd: options.cwd,
         state: "started".into(),
         started_utc_ms: store::timestamp(),
@@ -302,6 +383,9 @@ pub(super) fn list(locations: &Locations, args: Vec<OsString>) -> io::Result<()>
     recover(locations, &db)?;
     let mut rows = store::list::<Run>(&db, "run", root, 40)?;
     rows.retain_mut(|run| {
+        run.context
+            .lockfiles
+            .retain(|item| store::allowed(&dir, &item.path, false).is_ok());
         run.inputs
             .retain(|item| store::allowed(&dir, &item.path, false).is_ok());
         run.outputs

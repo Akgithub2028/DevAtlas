@@ -227,6 +227,26 @@ fn git_dir(root: &Root, relative: &Path) -> Option<GitDir> {
     })
 }
 
+pub(crate) fn approved_metadata(
+    root: &Root,
+    relative: &Path,
+) -> Option<(PathBuf, PathBuf, String)> {
+    use std::os::unix::fs::MetadataExt;
+    let git = git_dir(root, relative)?;
+    let common = git.common.as_ref().unwrap_or(&git.primary);
+    let meta = common.metadata().ok()?;
+    let identity =
+        blake3::hash(format!("{}:{}:{}", meta.dev(), meta.ino(), linux::birth(common)).as_bytes())
+            .to_hex()
+            .to_string();
+    let path = if git.common.is_some() {
+        root.git_metadata.as_ref()?.path.clone()
+    } else {
+        git.path.clone()
+    };
+    Some((git.path, path, identity))
+}
+
 type Completed = (i64, Root, PathBuf, Option<History>);
 type Worker = (mpsc::Receiver<Completed>, Arc<AtomicBool>, String);
 

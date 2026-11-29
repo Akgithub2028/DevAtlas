@@ -1,5 +1,7 @@
+mod repository;
 mod runs;
 mod store;
+mod tools;
 
 use crate::ipc::Locations;
 use std::{ffi::OsString, io};

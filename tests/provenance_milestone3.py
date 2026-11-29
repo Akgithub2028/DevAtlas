@@ -19,18 +19,32 @@ def main():
         base = Path(directory)
         project = base / "project"
         project.mkdir()
+        def git(*command):
+            return subprocess.check_output(["/usr/bin/git", "-C", project, *command], text=True)
+
+        git("init", "-q")
         (project / "input").write_text("first version")
+        (project / "Cargo.lock").write_text("fixture lockfile")
+        git("add", "input", "Cargo.lock")
+        git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+            "commit", "-qm", "initial")
+        head = git("rev-parse", "HEAD").strip()
         (project / ".env").write_text("SYNTHETIC_PROVENANCE_SECRET")
         atlas = Atlas(base / "atlas", args.bin_dir, args.pipes).start()
         try:
             root = atlas.add(project)
             run = ["run", "--root", root]
             result = atlas.run(*run, "--input", "input", "--output", "output", "--",
-                               "/bin/sh", "-c", "cp input output; printf changed > input; exit 7",
+                               "/bin/sh", "-c", "cp input output; printf changed > input; exit 7", "SYNTHETIC_ARGV_SECRET",
                                check=False)
             assert result.returncode == 7, result.stderr
             record, = atlas.json("runs", root)
             assert record["exit_code"] == 7 and record["state"] == "completed"
+            context = record["context"]
+            assert context["repository"]["oid"] == head and context["repository"]["dirty"]
+            assert context["repository"]["worktree"] == "."
+            assert context["program_family"] == "sh" and context["argv_items"] == 4
+            assert context["lockfiles"][0]["path"] == "Cargo.lock"
             assert record["outputs"][0]["before"] is None
             assert record["outputs"][0]["after"]["digest"] == record["inputs"][0]["before"]["digest"]
             assert record["inputs"][0]["after"]["digest"] != record["inputs"][0]["before"]["digest"]
@@ -62,7 +76,10 @@ def main():
                         os.killpg(process.pid, signal.SIGKILL)
                         process.wait(timeout=5)
                     process.stdout.close()
-            assert "SYNTHETIC_PROVENANCE_SECRET" not in json.dumps(atlas.json("runs", root))
+            records = json.dumps(atlas.json("runs", root))
+            assert "SYNTHETIC_PROVENANCE_SECRET" not in records
+            assert "SYNTHETIC_ARGV_SECRET" not in records
+            assert str(project) not in records
         finally:
             atlas.stop()
 
