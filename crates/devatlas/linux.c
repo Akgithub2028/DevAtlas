@@ -107,7 +107,7 @@ static int deny_network(void) {
     return prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &program);
 }
 
-int atlas_restrict_worker(const char *program) {
+int atlas_restrict_worker(const char *program, const char *scope, const char *assets) {
     int abi = atlas_landlock_abi();
     if (abi < 3) {
         errno = ENOSYS;
@@ -124,6 +124,8 @@ int atlas_restrict_worker(const char *program) {
     if (rules < 0)
         return -1;
     int result = allow_path(rules, program, read_file | execute, 0) ||
+                 (scope && allow_path(rules, scope, read_tree, 0)) ||
+                 (assets && allow_path(rules, assets, read_tree, 0)) ||
                  allow_path(rules, "/usr/lib", read_tree | execute, 0) ||
                  allow_path(rules, "/etc/ld.so.cache", read_file, 1) ||
                  allow_path(rules, "/usr/share/tesseract-ocr", read_tree, 1) ||

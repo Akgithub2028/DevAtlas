@@ -114,6 +114,10 @@ impl Enricher {
         }
     }
 
+    pub fn busy(&self) -> bool {
+        self.active.is_some()
+    }
+
     pub fn step(&mut self, db: &Db, roots: &[Root]) -> Result<bool> {
         if let Some((receiver, cancelled, root)) = &self.active {
             if !roots.iter().any(|r| r.id == *root && current(r)) {

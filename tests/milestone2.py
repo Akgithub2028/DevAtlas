@@ -66,6 +66,11 @@ def main():
             ]},
         ]}))
         (root / "broken.pdf").write_bytes(b"invalid")
+        subprocess.run(["git", "init", "--quiet", str(root)], check=True)
+        subprocess.run(["git", "-C", str(root), "add", "kernels.py"], check=True)
+        subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture",
+                        "-c", "user.email=fixture@localhost", "commit", "--quiet",
+                        "-m", "Reconcile half precision kernel"], check=True)
         atlas = Atlas(base / "service", args.bin_dir, args.pipes)
         with atlas:
             root_id = atlas.add(root)
@@ -95,10 +100,16 @@ def main():
             assert legacy["location"]["cell"].startswith("legacy:1:"), legacy
             assert not atlas.json("search", "sensitive output token")["hits"]
             assert not atlas.json("search", "dangerous markup")["hits"]
+            commit = eventually(lambda: atlas.json("search", "kind:git half precision")["hits"])[0]
+            assert "kernels.py" in commit["snippet"], commit
+            assert len(commit["location"]["oid"]) == 40
+            assert atlas.json("hit", commit["id"])["hits"][0]["location"] == commit["location"]
+            assert atlas.run("hit", "--root", "unrelated", commit["id"], check=False).returncode
             os.unlink(root / "report.pdf")
             assert atlas.run("resolve", hit["id"], check=False).returncode
             atlas.json("roots", "remove", root_id)
             assert not atlas.json("search", "Tensor conversion")["hits"]
+            assert atlas.run("hit", commit["id"], check=False).returncode
     print("M2 PDF and captions, typed page and time locators, decoder failure and stale hit verified")
 
 

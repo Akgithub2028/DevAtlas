@@ -360,6 +360,7 @@ fn dispatch(
 
 struct Engine {
     enricher: crate::enrichment::Enricher,
+    git: crate::git::Indexer,
     storage: Storage,
     protected_dirs: Vec<PathBuf>,
     db: Db,
@@ -386,6 +387,7 @@ impl Engine {
             storage,
             protected_dirs,
             enricher: crate::enrichment::Enricher::new(),
+            git: Default::default(),
             db,
             projector: Some(projector),
             last_projection: Instant::now(),
@@ -602,7 +604,12 @@ impl Engine {
         if let Some(root) = roots.iter().find(|r| r.coverage == "revoked") {
             catalog::purge_revoke(&self.db, &root.id)?;
         }
-        let enriching = self.enricher.step(&self.db, &roots)?;
+        let git = if self.enricher.busy() {
+            false
+        } else {
+            self.git.step(&self.db, &roots)?
+        };
+        let enriching = !self.git.busy() && self.enricher.step(&self.db, &roots)?;
         let projecting = self.project()?;
         self.storage.write_paused.store(false, Ordering::Relaxed);
         if self.scanner.is_none() {
@@ -637,7 +644,7 @@ impl Engine {
             }
             return Ok(true);
         }
-        Ok(enriching || projecting || roots.iter().any(|r| r.coverage == "revoked"))
+        Ok(git || enriching || projecting || roots.iter().any(|r| r.coverage == "revoked"))
     }
 
     fn project(&mut self) -> sqlite::Result<bool> {
@@ -901,6 +908,9 @@ impl Scanner {
                     continue;
                 }
             };
+            if entry.file_name() == ".git" && entry.file_type().is_ok_and(|ty| ty.is_dir()) {
+                crate::git::discover(db, &self.root, &frame.relative, self.generation)?;
+            }
             let relative = frame.relative.join(entry.file_name());
             let Ok(ty) = entry.file_type() else {
                 self.incomplete = true;
@@ -998,6 +1008,12 @@ impl Scanner {
             }
         }
         if !self.incomplete {
+            if !self.incomplete {
+                db.run(
+                    "DELETE FROM repositories WHERE root=?1 AND seen<>?2",
+                    &[Text(&self.root.id), Int(self.generation)],
+                )?;
+            }
             catalog::finish_scan(db, &self.root, self.generation)?;
         }
         let (coverage, job) = if self.incomplete {

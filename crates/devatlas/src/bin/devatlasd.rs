@@ -1,4 +1,12 @@
 fn main() {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_some_and(|arg| arg == "--git-worker") {
+        let result = args
+            .next()
+            .filter(|_| args.next().is_none())
+            .is_some_and(|path| devatlas::git::worker_main(std::path::Path::new(&path)).is_ok());
+        std::process::exit(if result { 0 } else { 1 });
+    }
     if std::env::args_os().skip(1).any(|arg| arg != "--foreground") {
         eprintln!("Usage: devatlasd [--foreground]");
         std::process::exit(2);

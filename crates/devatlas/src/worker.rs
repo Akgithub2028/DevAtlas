@@ -4,7 +4,11 @@ use std::{
     ffi::{c_char, CString},
     fs::File,
     io::{self, Read, Seek, Write},
-    os::{fd::FromRawFd, unix::process::CommandExt},
+    os::{
+        fd::FromRawFd,
+        unix::{ffi::OsStrExt, process::CommandExt},
+    },
+    path::Path,
     process::{Command, Stdio},
     sync::mpsc,
     thread,
@@ -13,7 +17,11 @@ use std::{
 
 unsafe extern "C" {
     fn atlas_landlock_abi() -> i32;
-    fn atlas_restrict_worker(program: *const c_char) -> i32;
+    fn atlas_restrict_worker(
+        program: *const c_char,
+        scope: *const c_char,
+        assets: *const c_char,
+    ) -> i32;
     fn memfd_create(name: *const c_char, flags: u32) -> i32;
     fn kill(pid: i32, signal: i32) -> i32;
 }
@@ -52,22 +60,48 @@ pub(crate) fn run(
     timeout: Duration,
     cancelled: impl Fn() -> bool,
 ) -> Result<Vec<u8>, Error> {
+    run_scoped(
+        Path::new(executable),
+        args.iter().map(std::ffi::OsStr::new),
+        input,
+        limit,
+        timeout,
+        cancelled,
+        [None, None],
+    )
+}
+
+pub(crate) fn run_scoped<'a>(
+    executable: &Path,
+    args: impl IntoIterator<Item = &'a std::ffi::OsStr>,
+    input: File,
+    limit: usize,
+    timeout: Duration,
+    cancelled: impl Fn() -> bool,
+    scopes: [Option<&Path>; 2],
+) -> Result<Vec<u8>, Error> {
     if cancelled() {
         return Err(Error::Cancelled);
     }
-    if !std::path::Path::new(executable).is_file() {
+    if !executable.is_file() {
         return Err(Error::Unavailable);
     }
     if sandbox_abi() < 3 {
         return Err(Error::IsolationUnavailable);
     }
-    let executable_c = CString::new(executable).map_err(|_| Error::Unavailable)?;
+    let to_cstr =
+        |path: &Path| CString::new(path.as_os_str().as_bytes()).map_err(|_| Error::Unavailable);
+    let executable_c = to_cstr(executable)?;
+    let [scope, assets] = scopes.map(|path| path.map(to_cstr).transpose());
+    let (scope, assets) = (scope?, assets?);
     let mut command = Command::new(executable);
     command
         .args(args)
         .env_clear()
         .env("LC_ALL", "C.UTF-8")
         .env("OMP_THREAD_LIMIT", "2")
+        .env("OMP_NUM_THREADS", "2")
+        .env("OPENBLAS_NUM_THREADS", "1")
         .current_dir("/")
         .stdin(input)
         .stdout(Stdio::piped())
@@ -77,7 +111,12 @@ pub(crate) fn run(
     // group and pipes have been installed and before the decoder is executed.
     unsafe {
         command.pre_exec(move || {
-            if atlas_restrict_worker(executable_c.as_ptr()) == 0 {
+            if atlas_restrict_worker(
+                executable_c.as_ptr(),
+                scope.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+                assets.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+            ) == 0
+            {
                 Ok(())
             } else {
                 Err(io::Error::last_os_error())

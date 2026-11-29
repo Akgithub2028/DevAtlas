@@ -257,6 +257,19 @@ pub(crate) fn run(storage: &Storage, req: &Request, budget: &RequestBudget) -> R
     let query = Query::parse(req)?;
     let db = storage.read()?;
     db.cancel_during(&|| budget.expired(), || {
+        if query
+            .filters
+            .iter()
+            .any(|f| f.key == "kind" && f.value == "git")
+        {
+            if !req.cursor.is_empty() || query.filters.iter().any(|f| f.key != "kind") {
+                return Err(Failure(
+                    "unsupported",
+                    "Git history supports workspace and root scope",
+                ));
+            }
+            return crate::git::search(&db, req, &query.terms, budget);
+        }
         for _ in 0..2 {
             match run_query(storage, &db, req, &query, budget) {
                 Err(Failure("stale_cursor", _)) if req.cursor.is_empty() && !budget.expired() => {}
@@ -730,6 +743,9 @@ fn dependency(hit: &mut Hit, root: &Root, dir: &File, relative: &Path) {
 }
 
 pub fn get_hit(storage: &Storage, request: &Request) -> Result<Response> {
+    if request.hit.starts_with("g.") {
+        return crate::git::get_hit(&storage.read()?, request);
+    }
     let (identity, locator) = if let Some(id) = request.hit.strip_prefix("e.") {
         let (first, index) = id
             .rsplit_once('.')

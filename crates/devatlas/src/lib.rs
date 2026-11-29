@@ -2,6 +2,8 @@ pub mod catalog;
 mod code;
 mod enrichment;
 mod extract;
+#[doc(hidden)]
+pub mod git;
 pub mod ipc;
 pub mod linux;
 mod media;

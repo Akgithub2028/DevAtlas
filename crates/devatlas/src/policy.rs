@@ -212,6 +212,10 @@ impl Rules {
 }
 
 pub fn path_allowed(root: &File, path: &Path) -> io::Result<bool> {
+    path_allowed_as(root, path, false)
+}
+
+pub(crate) fn path_allowed_as(root: &File, path: &Path, is_directory: bool) -> io::Result<bool> {
     let mut prefix = PathBuf::new();
     let mut rules = Rules::default();
     let mut parts = path.iter().peekable();
@@ -219,7 +223,7 @@ pub fn path_allowed(root: &File, path: &Path) -> io::Result<bool> {
         return Ok(false);
     }
     while let Some(part) = parts.next() {
-        let directory = parts.peek().is_some();
+        let directory = is_directory || parts.peek().is_some();
         let parent = linux::open_beneath(root, &prefix, true)?;
         rules.descend(&parent, &prefix)?;
         prefix.push(part);
