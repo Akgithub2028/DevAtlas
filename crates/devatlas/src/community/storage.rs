@@ -112,9 +112,140 @@ fn review(locations: &Locations, root: &str) -> io::Result<()> {
             serde_json::json!({"kind":kind,"blake3":digest,"bytes":bytes,"copies":copies,"distinct_inodes":inodes.len()})
         })
     }).collect();
-    store::print(
-        &serde_json::json!({"root":root,"exact_groups":groups,"hashed_bytes":hashed,"partial":partial}),
+    let duplicate_datasets = groups
+        .iter()
+        .flat_map(|group| group["copies"].as_array().into_iter().flatten())
+        .filter_map(|copy| copy["path"].as_str())
+        .filter(|path| {
+            path.ends_with(".parquet") || path.ends_with(".csv") || path.ends_with(".jsonl")
+        })
+        .collect::<BTreeSet<_>>();
+    let (candidates, variants) =
+        candidates(locations, &db, &dir, root, &protected, &duplicate_datasets)?;
+    store::print(&serde_json::json!({"root":root,"exact_groups":groups,
+        "candidates":candidates,"screenshot_variants":variants,
+        "hashed_bytes":hashed,"partial":partial}))
+}
+
+fn candidates(
+    locations: &Locations,
+    db: &Db,
+    directory: &File,
+    root: &str,
+    protected: &BTreeSet<String>,
+    duplicate_datasets: &BTreeSet<&str>,
+) -> io::Result<(Vec<serde_json::Value>, Vec<serde_json::Value>)> {
+    let mut result = Vec::new();
+    let mut images = Vec::<(String, u64)>::new();
+    let old = catalog::now() - 90 * 24 * 3600;
+    let mut row = db.prepare(
+        "SELECT path,kind,mtime,size FROM files WHERE root=?1 AND (
+             kind='image' OR ext IN ('ckpt','safetensors','pt','onnx','parquet','csv','jsonl','o','a','so')
+             OR mtime<?2) ORDER BY mtime DESC,id DESC LIMIT 100",
+    )?;
+    row.bind(&[Text(root), Int(old * 1_000_000_000)])?;
+    let db = store::open(locations)?;
+    let mut used = db.prepare(
+        "SELECT max(created) FROM records AS r WHERE r.root=?1 AND (
+           r.kind='artifact' AND json_extract(CAST(r.body AS TEXT),'$.direction')='input'
+             AND json_extract(CAST(r.body AS TEXT),'$.path')=?2
+           OR r.kind='run' AND EXISTS(SELECT 1 FROM json_each(CAST(r.body AS TEXT),'$.inputs')
+             WHERE json_extract(value,'$.path')=?2))",
+    )?;
+    while row.next()? {
+        let Ok(path) = std::str::from_utf8(row.blob(0)) else {
+            continue;
+        };
+        let Ok(file) = store::file(directory, path, false) else {
+            continue;
+        };
+        let kind = row.text(1);
+        let ext = path.rsplit('.').next().unwrap_or_default();
+        let modified = row.int(2) / 1_000_000_000;
+        if kind == "image" && images.len() < 16 && row.int(3) <= 8 * 1024 * 1024 {
+            if let Ok(hash) = perceptual_hash(&file) {
+                images.push((path.into(), hash));
+            }
+        }
+        used.bind(&[Text(root), Text(path)])?;
+        let last_use = if used.next()? { used.int(0) } else { 0 };
+        let reason = if duplicate_datasets.contains(path) {
+            "exact_dataset_copy"
+        } else if ["ckpt", "safetensors", "pt", "onnx"].contains(&ext) && last_use == 0 {
+            "checkpoint_without_recorded_use"
+        } else if ["o", "a", "so"].contains(&ext)
+            || path.split('/').any(|part| matches!(part, "build" | "out"))
+        {
+            "possible_build_output"
+        } else if modified < old && last_use < old * 1000 {
+            "stale_file_with_limited_use_evidence"
+        } else {
+            continue;
+        };
+        result.push(serde_json::json!({"path":path,"reason":reason,"last_modified_utc_ms":modified*1000,
+            "last_recorded_use_utc_ms":(last_use>0).then_some(last_use),"protected":protected.contains(path),
+            "confidence":if reason == "exact_dataset_copy" { "digest_match" } else { "candidate" }}));
+    }
+    let mut variants = Vec::new();
+    for (idx, (first, a)) in images.iter().enumerate() {
+        for (second, b) in images.iter().skip(idx + 1) {
+            let distance = (a ^ b).count_ones();
+            if distance <= 6 {
+                variants.push(serde_json::json!({"paths":[first,second],"distance":distance,
+                    "algorithm":"dHash-64","evidence":"perceptual candidate; compare both originals"}));
+            }
+        }
+    }
+    variants.sort_by_key(|entry| entry["distance"].as_u64().unwrap_or_default());
+    variants.truncate(24);
+    Ok((result, variants))
+}
+
+fn perceptual_hash(file: &File) -> io::Result<u64> {
+    let bytes = crate::worker::run(
+        "/usr/bin/ffmpeg",
+        &[
+            "-nostdin",
+            "-v",
+            "error",
+            "-max_alloc",
+            "41943040",
+            "-threads",
+            "1",
+            "-max_pixels",
+            "20000000",
+            "-protocol_whitelist",
+            "fd",
+            "-i",
+            "fd:",
+            "-map",
+            "0:v:0",
+            "-vf",
+            "scale=9:8,format=gray",
+            "-frames:v",
+            "1",
+            "-threads",
+            "1",
+            "-f",
+            "rawvideo",
+            "pipe:1",
+        ],
+        linux::readable(file)?,
+        72,
+        std::time::Duration::from_millis(800),
+        || false,
     )
+    .map_err(|_| store::error("restricted image fingerprint unavailable"))?;
+    if bytes.len() != 72 {
+        return Err(store::error("invalid fingerprint dimensions"));
+    }
+    let mut hash = 0;
+    for row in bytes.chunks_exact(9) {
+        for pair in row.windows(2) {
+            hash = (hash << 1) | u64::from(pair[0] > pair[1]);
+        }
+    }
+    Ok(hash)
 }
 
 fn protected_paths(locations: &Locations, root: &str) -> io::Result<BTreeSet<String>> {
@@ -124,7 +255,11 @@ fn protected_paths(locations: &Locations, root: &str) -> io::Result<BTreeSet<Str
          WHERE records.root=?1 AND kind='snapshot'
          UNION SELECT json_extract(CAST(body AS TEXT),'$.path') FROM records WHERE records.root=?1 AND kind='artifact'
          UNION SELECT json_extract(value,'$.path') FROM records,json_each(CAST(body AS TEXT),'$.inputs')
-         WHERE records.root=?1 AND kind='run'",
+         WHERE records.root=?1 AND kind='run'
+         UNION SELECT json_extract(value,'$.path') FROM records,json_each(CAST(body AS TEXT),'$.editor.tabs')
+         WHERE records.root=?1 AND kind='snapshot'
+         UNION SELECT json_extract(CAST(body AS TEXT),'$.compose.file') FROM records
+         WHERE records.root=?1 AND kind='snapshot' AND json_extract(CAST(body AS TEXT),'$.compose.file') IS NOT NULL",
     )?;
     row.bind(&[Text(root)])?;
     let mut paths = BTreeSet::new();

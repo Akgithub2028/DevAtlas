@@ -39,7 +39,7 @@ pub(super) fn root(locations: &Locations, id: &str) -> io::Result<Root> {
     let db = catalog_db(locations)?;
     catalog::roots(&db)?
         .into_iter()
-        .find(|root| root.id == id)
+        .find(|root| root.id == id && root.coverage != "revoked")
         .ok_or_else(|| error("root is not enrolled"))
 }
 
