@@ -53,7 +53,7 @@ impl Layout {
     }
 
     pub fn preflight(&self, root: &Root, checkout: &Checkout) -> io::Result<()> {
-        if !Path::new(CODE).is_file() {
+        if !tools::program(CODE).is_file() {
             return Err(store::error("VS Code command is unavailable"));
         }
         self.validate(&root.open()?)?;
@@ -66,7 +66,7 @@ impl Layout {
     pub fn open(&self, root: &Root, checkout: &Checkout) -> io::Result<()> {
         self.preflight(root, checkout)?;
         let dir = root.open()?;
-        let mut command = Command::new(CODE);
+        let mut command = Command::new(tools::program(CODE));
         // File-only launch avoids opening unreviewed workspace configuration or tasks.
         command.args(["--new-window", "--goto"]);
         let mut tabs = self.tabs.iter().collect::<Vec<_>>();
