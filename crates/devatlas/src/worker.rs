@@ -300,6 +300,47 @@ mod tests {
     use super::*;
 
     #[test]
+    fn decoder_cannot_open_network_or_unapproved_files() {
+        if sandbox_abi() < 3 {
+            return;
+        }
+        let script = r#"
+import socket
+def blocked(action):
+    try:
+        action()
+    except OSError:
+        return True
+    return False
+assert blocked(lambda: socket.socket(socket.AF_INET, socket.SOCK_STREAM))
+assert blocked(lambda: open('/etc/passwd'))
+assert blocked(lambda: open('/tmp/devatlas-worker-test', 'w'))
+print('restricted')
+"#;
+        let result = run(
+            "/usr/bin/python3",
+            &["-I", "-B", "-c", script],
+            buffer(b"").unwrap(),
+            32,
+            Duration::from_secs(3),
+            || false,
+        )
+        .unwrap();
+        assert_eq!(result, b"restricted\n");
+        assert!(matches!(
+            run(
+                "/usr/bin/sleep",
+                &["2"],
+                buffer(b"").unwrap(),
+                16,
+                Duration::from_millis(30),
+                || false
+            ),
+            Err(Error::Deadline)
+        ));
+    }
+
+    #[test]
     fn bounded_sandboxed_decoder() {
         let available = sandbox_abi() >= 3;
         let decode = |limit| {

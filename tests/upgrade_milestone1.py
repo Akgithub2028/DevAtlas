@@ -10,7 +10,7 @@ from pathlib import Path
 from atlas_harness import Atlas, incident
 
 
-def verify(previous, bin_dir):
+def verify(previous, bin_dir, expected_version=2):
     with tempfile.TemporaryDirectory(prefix="atlas-upgrade-") as work:
         root = Path(work)
         original = root/"old"
@@ -38,7 +38,7 @@ def verify(previous, bin_dir):
             assert hits[0]["revision"] == old["revision"] + 1
             assert upgraded.run("hit", old["id"], check=False).returncode != 0
             with sqlite3.connect(db) as catalog:
-                assert catalog.execute("PRAGMA user_version").fetchone()[0] == 2
+                assert catalog.execute("PRAGMA user_version").fetchone()[0] == expected_version
                 blake3, algorithm = catalog.execute(
                     "SELECT hash,hash_algorithm FROM revisions WHERE id=?", (old_id,)
                 ).fetchone()
@@ -50,5 +50,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--legacy-package", type=Path, required=True)
     parser.add_argument("--bin-dir", type=Path, required=True)
+    parser.add_argument("--expected-version", type=int, default=2)
     args = parser.parse_args()
-    verify(args.legacy_package, args.bin_dir)
+    verify(args.legacy_package, args.bin_dir, args.expected_version)

@@ -49,13 +49,26 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--bin-dir", default="target/debug")
     parser.add_argument("--pipes", action="store_true")
+    parser.add_argument("--ocr-pack", type=Path)
+    parser.add_argument("--ocr-runtime", type=Path)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="atlas-m2-") as temp:
         base = Path(temp)
         root = base / "root"
         root.mkdir()
         text_pdf(root / "report.pdf")
+        (root / "benchmark.toml").write_text('precision = "fp16"\n')
+        (root / "pipeline.yaml").write_text('decoder: cpu\n')
+        (root / "limits.json").write_text('{"batch_size": 32}\n')
+        (root / "runtime.ini").write_text('[input]\nwindow_ms=2500\n')
         captioned_video(root)
+        for name in ("short.wav", "short.mp3", "short.flac", "silent.mp4", "silent.webm"):
+            if name.startswith("short"):
+                media = ["-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono"]
+            else:
+                media = ["-f", "lavfi", "-i", "color=c=white:s=128x96:r=12"]
+            subprocess.run(["/usr/bin/ffmpeg", "-v", "error", "-threads", "1", *media,
+                            "-t", "1", "-threads", "1", str(root / name)], check=True)
         (root / "context.py").write_text("CONTEXT = 1\n")
         (root / "kernels.py").write_text("import context\ndef recover_precision(tensor):\n    return tensor\n")
         (root / "debug.ipynb").write_text(json.dumps({"nbformat": 4, "cells": [
@@ -66,13 +79,31 @@ def main():
             ]},
         ]}))
         (root / "broken.pdf").write_bytes(b"invalid")
+        (root / "broken.mp4").write_bytes(b"invalid")
         subprocess.run(["git", "init", "--quiet", str(root)], check=True)
         subprocess.run(["git", "-C", str(root), "add", "kernels.py"], check=True)
         subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture",
                         "-c", "user.email=fixture@localhost", "commit", "--quiet",
                         "-m", "Reconcile half precision kernel"], check=True)
-        atlas = Atlas(base / "service", args.bin_dir, args.pipes)
+        if args.ocr_pack:
+            from PIL import Image, ImageDraw, ImageFont
+            for text, filename in [("CUDASCREEN TOKEN", "screen.png"), ("SCANNED KERNEL", "scan.pdf")]:
+                image = Image.new("RGB", (760, 240), "white")
+                font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 62)
+                ImageDraw.Draw(image).text((40, 65), text, fill="black", font=font)
+                image.save(root / filename)
+                if filename == "screen.png":
+                    image.save(root / "screen.jpg")
+                    image.save(root / "screen.webp")
+        options = {"DEVATLAS_TESSERACT_RUNTIME": str(args.ocr_runtime.resolve())} if args.ocr_runtime else {}
+        linked = base / "linked"
+        subprocess.run(["git", "-C", str(root), "worktree", "add", "--quiet", "--detach", str(linked)], check=True)
+        atlas = Atlas(base / "service", args.bin_dir, args.pipes, **options)
+        if args.ocr_pack:
+            subprocess.run([atlas.bin_dir / "devatlas", "models", "import", "ocr", args.ocr_pack],
+                           env=atlas.env, check=True, stdout=subprocess.DEVNULL)
         with atlas:
+            atlas.json("enrichment", "battery-on")
             root_id = atlas.add(root)
             atlas.wait(root_id)
             eventually(lambda: atlas.json("status")["enrichment_pending"] == 0)
@@ -87,7 +118,18 @@ def main():
             assert atlas.run("inspect", base, check=False).returncode
             broken = eventually(lambda: atlas.json("search", "name:broken.pdf")["hits"])
             assert broken[0]["state"] == "decode_failed", broken
+            assert atlas.json("search", "name:broken.mp4")["hits"][0]["state"] == "decode_failed"
             assert atlas.json("status")["enrichment_partial"] >= 1
+            for name in ("short.wav", "short.mp3", "short.flac", "silent.mp4", "silent.webm"):
+                media = atlas.json("search", f"name:{name}")["hits"][0]
+                assert media["kind"] in ("audio", "video") and media["state"] in ("indexed", "partial"), media
+            if args.ocr_pack:
+                matches = eventually(lambda: hits if len(hits := atlas.json("search", "CUDASCREEN TOKEN")["hits"]) == 3 else None)
+                for ocr in matches:
+                    assert ocr["location"]["kind"] == "image" and ocr["location"]["bbox"][2] > 0, ocr
+                scan = eventually(lambda: atlas.json("search", "SCANNED KERNEL")["hits"])[0]
+                assert scan["location"]["page"] == 1 and scan["location"]["bbox"][2] > 0, scan
+                print("Verified rendered OCR screenshot and scanned PDF with bounding boxes")
             caption = eventually(lambda: atlas.json("search", "precision fallback")["hits"])[0]
             assert caption["location"]["kind"] == "media", caption
             assert caption["location"]["start_ms"] == 1250 and caption["location"]["end_ms"] == 2750, caption
@@ -98,6 +140,10 @@ def main():
             assert dependency["location"]["dependency_state"] == "resolved", dependency
             (root / "context.py").unlink()
             assert atlas.json("resolve", dependency["id"])["hits"][0]["location"]["dependency_state"] == "unresolved"
+            for key in ["precision", "decoder", "batch_size", "window_ms"]:
+                config = atlas.json("search", f"key:{key}")["hits"][0]
+                assert config["location"]["kind"] == "config_key", config
+                assert config["location"]["symbol"] == key
             cell = atlas.json("search", "quartz variance")["hits"][0]
             assert cell["location"]["cell"] == "incident-title", cell
             legacy = atlas.json("search", "--literal", "calibrated_tensor")["hits"][0]
@@ -109,12 +155,39 @@ def main():
             assert len(commit["location"]["oid"]) == 40
             assert atlas.json("hit", commit["id"])["hits"][0]["location"] == commit["location"]
             assert atlas.run("hit", "--root", "unrelated", commit["id"], check=False).returncode
+            linked_id = atlas.add(linked, workspace="linked")
+            atlas.wait(linked_id)
+            assert not atlas.json("search", "--root", linked_id, "kind:git half precision")["hits"]
+            atlas.json("roots", "git-metadata", linked_id, root / ".git")
+            history = eventually(lambda: atlas.json("search", "--root", linked_id, "kind:git half precision")["hits"])
+            assert history[0]["location"]["oid"] == commit["location"]["oid"]
+            atlas.json("roots", "git-metadata", linked_id, "off")
+            assert atlas.run("resolve", history[0]["id"], check=False).returncode
+            (root / "change.txt").write_text("branch movement\n")
+            subprocess.run(["git", "-C", str(root), "add", "change.txt"], check=True)
+            subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture",
+                            "-c", "user.email=fixture@localhost", "commit", "--quiet",
+                            "-m", "Repeat baseline calibration"], check=True)
+            atlas.json("roots", "git-history", root_id, "1")
+            refreshed = eventually(lambda: atlas.json("search", "--root", root_id, "kind:git repo:. Repeat baseline")["hits"])
+            assert refreshed[0]["state"] == "partial"
+            assert not atlas.json("search", "--root", root_id, "kind:git half precision")["hits"]
+            atlas.json("roots", "git-history", root_id, "20")
+            eventually(lambda: atlas.json("search", "--root", root_id, "kind:git half precision")["hits"])
+            notebook = base / "opt-in"
+            notebook.mkdir()
+            (notebook / "output.ipynb").write_bytes((root / "debug.ipynb").read_bytes())
+            reply = atlas.json("roots", "add", "--notebook-outputs", "--workspace", "opt-in", notebook)
+            output_id = reply["roots"][0]["id"]
+            opt_in = eventually(lambda: atlas.json("search", "--root", output_id, "sensitive output token")["hits"])
+            assert opt_in[0]["location"]["kind"] == "notebook_cell"
+            assert not atlas.json("search", "--root", output_id, "dangerous markup")["hits"]
             os.unlink(root / "report.pdf")
             assert atlas.run("resolve", hit["id"], check=False).returncode
             atlas.json("roots", "remove", root_id)
             assert not atlas.json("search", "Tensor conversion")["hits"]
             assert atlas.run("hit", commit["id"], check=False).returncode
-    print("M2 PDF and captions, typed page and time locators, decoder failure and stale hit verified")
+    print("M2 locators verified for PDF, captions, notebooks, symbols, imports and Git, including stale-hit rejection")
 
 
 if __name__ == "__main__":
