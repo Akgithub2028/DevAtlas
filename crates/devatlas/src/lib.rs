@@ -17,6 +17,7 @@ pub mod packs;
 pub mod policy;
 mod power;
 mod projection;
+pub mod remote;
 pub mod search;
 pub mod service;
 mod speech;

@@ -2,7 +2,8 @@ syntax = "proto3";
 package devatlas.v1;
 
 // Each message is preceded by a four-byte unsigned big-endian size.
-// A connection carries one request/response. Protocol version is negotiated per request.
+// A Unix connection carries one request/response. The SSH agent first requires
+// REMOTE_HELLO, then accepts one scoped request/response and closes the channel.
 enum Operation {
   UNSPECIFIED = 0;
   STATUS = 1;
@@ -22,6 +23,7 @@ enum Operation {
   GIT_HISTORY = 15;
   LSP_IMPORT = 16;
   MEDIA_RANGE = 17;
+  REMOTE_HELLO = 18;
 }
 
 enum QueryMode {
@@ -139,4 +141,6 @@ message Response {
   uint64 vector_count = 27;
   uint64 vector_failed = 28;
   string model_status = 29;
+  // Remote capability bits: 1 = root status, 2 = search, 4 = resolve.
+  uint64 capabilities = 30;
 }

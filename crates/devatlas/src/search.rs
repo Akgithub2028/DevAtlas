@@ -257,6 +257,20 @@ impl Query {
     }
 }
 
+pub(crate) fn validate_remote_query(request: &Request) -> Result<()> {
+    if Query::parse(request)?
+        .filters
+        .iter()
+        .any(|filter| filter.key == "kind" && filter.value == "git")
+    {
+        return Err(Failure(
+            "unsupported",
+            "Git history is unavailable through remote search",
+        ));
+    }
+    Ok(())
+}
+
 const ROWS: usize = 1024;
 const SELECT: &str = "SELECT f.id,f.path,f.rev,f.dev,f.ino,f.size,f.mtime,f.ctime,f.kind,
     f.root,coalesce(e.state,r.state),r.body,rt.workspace,f.shown,f.name,

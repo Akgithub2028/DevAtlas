@@ -30,6 +30,7 @@ pub const ROOT_GIT: u64 = 14;
 pub const GIT_HISTORY: u64 = 15;
 pub const LSP_IMPORT: u64 = 16;
 pub const MEDIA_RANGE: u64 = 17;
+pub const REMOTE_HELLO: u64 = 18;
 
 pub const LEXICAL: u64 = 0;
 pub const LITERAL: u64 = 1;
@@ -237,6 +238,7 @@ message!(Response,
     14 => generation: int, 15 => checkpoint: int, 16 => pending: int, 17 => free: int, 18 => watch_overflows: int, 19 => extraction_pending: int, 20 => rebuilding: flag, 21 => write_paused: flag,
     22 => enrichment_pending: int, 23 => enrichment_partial: int, 24 => sandbox_abi: int, 25 => preview: bytes,
     26 => enrichment_pause: text, 27 => vector_count: int, 28 => vector_failed: int, 29 => model_status: text,
+    30 => capabilities: int,
 );
 
 impl Request {
@@ -412,9 +414,17 @@ pub fn call(socket: &Path, request: &Request) -> io::Result<Response> {
         let mut write = inherited(write)?;
         return exchange(&mut read, &mut write, request);
     }
+    call_socket(socket, request, Duration::from_secs(35))
+}
+
+pub(crate) fn call_socket(
+    socket: &Path,
+    request: &Request,
+    timeout: Duration,
+) -> io::Result<Response> {
     let stream = UnixStream::connect(socket)?;
-    stream.set_read_timeout(Some(Duration::from_secs(35)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(3)))?;
+    stream.set_read_timeout(Some(timeout))?;
+    stream.set_write_timeout(Some(timeout.min(Duration::from_secs(3))))?;
     exchange(&mut &stream, &mut &stream, request)
 }
 

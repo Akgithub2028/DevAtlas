@@ -4,6 +4,7 @@ stage=$1
 target_dir=${2:-target}
 install -D -m755 "$target_dir/release/devatlas" "$stage/usr/bin/devatlas"
 install -D -m755 "$target_dir/release/devatlasd" "$stage/usr/bin/devatlasd"
+install -D -m755 "$target_dir/release/devatlas-remote" "$stage/usr/bin/devatlas-remote"
 if [ -x "$target_dir/release/sqlcipher" ]; then
     install -D -m755 "$target_dir/release/sqlcipher" "$stage/usr/lib/devatlas/sqlcipher"
     install -D -m644 "$target_dir/release/sqlcipher.LICENSE" "$stage/usr/share/doc/devatlas/SQLCipher.LICENSE"
