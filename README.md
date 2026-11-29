@@ -148,6 +148,12 @@ Configure the public OpenID client, service origin, approved OAuth scope, and re
 
 Use `devatlas account status`, `devatlas account sign-out`, `devatlas account export`, `devatlas account revoke-device DEVICE_ID`, and `devatlas account delete --yes` for account actions. The export, device revocation, and delete commands require a configured control service. Local workspaces and search are available without an account.
 
+### Pair devices and recover device keys
+
+On each device, run `devatlas sync device init` to create a signing and encryption identity in Secret Service. On the first device, run `devatlas sync membership create` and keep the collection ID. Independently verify the second device's fingerprint and pass its `public` record to `devatlas sync membership enroll COLLECTION FINGERPRINT` on the first device. Pass the resulting signed history to `devatlas sync membership accept FIRST_DEVICE_FINGERPRINT` on the second device after independently verifying that fingerprint.
+
+`devatlas sync membership revoke COLLECTION DEVICE_ID` rotates the collection key and publishes a new signed epoch. An already authorized device retains access to data and keys it previously received. `devatlas sync recovery export FILE` writes an encrypted device-key bundle and prints a one-time recovery key to the terminal. Keep the key and bundle separately. On an empty installation, pass that key on standard input to `devatlas sync recovery import FILE`, then accept the previously trusted signed collection history.
+
 ## SSH host enrollment
 
 On the Linux host, run the normal per-user `devatlasd` service, add and index the folder, then run `devatlas-remote share ROOT_ID` under the same user. The SSH session needs the same private `XDG_RUNTIME_DIR` and DevAtlas data directories as the daemon. For a background service use the user service's runtime directory, typically `/run/user/UID`. To enforce a smaller index quota on the host, set `DEVATLAS_INDEX_BYTES` in the daemon's service environment.

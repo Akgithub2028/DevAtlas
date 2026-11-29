@@ -11,6 +11,8 @@ mod restore;
 mod runs;
 mod storage;
 mod store;
+mod sync;
+mod sync_crypto;
 mod terminal;
 mod timeline;
 mod tools;
@@ -34,6 +36,7 @@ pub fn command(verb: &str, args: Vec<OsString>) -> io::Result<Option<i32>> {
         "vault" => vault::command(&locations, args).map(|()| None),
         "workspace" => workspace::command(&locations, args).map(|()| None),
         "backup" => backup::command(&locations, args).map(|()| None),
+        "sync" => sync::command(&locations, args).map(|()| None),
         "restore" => restore::command(&locations, args).map(|()| None),
         "mcp" => mcp::command(&locations, args).map(|()| None),
         "storage" => storage::command(&locations, args).map(|()| None),
