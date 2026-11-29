@@ -50,6 +50,28 @@ def main():
             (project / "occupied").mkdir()
             for destination in ["occupied", "../traverse", ".git", "."]:
                 assert atlas.run("workspace", "preflight-git", snapshot["id"], destination, check=False).returncode != 0
+            plan = atlas.json("restore", "plan", snapshot["id"], "--fresh", "reconstruction")
+            plan_id = plan["plan"]["id"]
+            assert plan["journal"]["state"] == "planned"
+            assert not (project / "reconstruction").exists()
+            assert atlas.run("restore", "apply", plan_id, "--approve", "wrong",
+                             check=False).returncode != 0
+            result = atlas.json("restore", "apply", plan_id, "--approve", plan["hash"])
+            assert result["journal"]["state"] == "success", result
+            assert (project / "reconstruction" / "app.py").read_text() == "print('CUDA incident source')\n"
+            assert atlas.json("restore", "apply", plan_id, "--approve", plan["hash"]) == result
+            user_file = project / "reconstruction" / "user-work"
+            user_file.write_text("preserve me")
+            assert atlas.run("restore", "rollback", plan_id, "--approve", plan["hash"],
+                             check=False).returncode != 0
+            assert user_file.read_text() == "preserve me"
+            user_file.unlink()
+            result = atlas.json("restore", "rollback", plan_id, "--approve", plan["hash"])
+            assert result["journal"]["state"] == "rolled_back"
+            stale = atlas.json("restore", "plan", snapshot["id"], "--fresh", "stale")
+            (project / "stale").mkdir()
+            assert atlas.run("restore", "apply", stale["plan"]["id"], "--approve", stale["hash"],
+                             check=False).returncode != 0
             git("config", "filter.fixture.process", "/bin/false")
             assert atlas.run("workspace", "preflight-git", snapshot["id"], "fresh", check=False).returncode != 0
             assert (project / "app.py").read_text() == "dirty unsaved work"

@@ -2,6 +2,7 @@ mod artifacts;
 mod capture;
 mod lineage;
 mod repository;
+mod restore;
 mod runs;
 mod store;
 mod timeline;
@@ -24,6 +25,7 @@ pub fn command(verb: &str, args: Vec<OsString>) -> io::Result<Option<i32>> {
         "capture" => capture::command(&locations, args).map(|()| None),
         "vault" => vault::command(&locations, args).map(|()| None),
         "workspace" => workspace::command(&locations, args).map(|()| None),
+        "restore" => restore::command(&locations, args).map(|()| None),
         _ => Err(io::ErrorKind::InvalidInput.into()),
     }
 }

@@ -62,6 +62,7 @@ impl Repository {
             .env("PATH", "/usr/bin:/bin")
             .env("LC_ALL", "C")
             .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_ATTR_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_OPTIONAL_LOCKS", "0")
@@ -87,6 +88,14 @@ impl Repository {
     pub fn config_safe(&self) -> io::Result<()> {
         // Reject configurations that introduce another config file, external filters,
         // alternate worktree metadata, or partial-clone fetch behavior.
+        let common = linux::open_root(&self.common_dir)?;
+        let primary = linux::open_root(&self.git_dir)?;
+        if !linux::open_beneath(&common, Path::new("config"), false)?
+            .metadata()?
+            .is_file()
+        {
+            return Err(store::error("Git configuration is not a regular file"));
+        }
         let mut cmd = self.command();
         let output = tools::bounded(
             cmd.args([
@@ -119,8 +128,6 @@ impl Repository {
                 return Err(store::error("Git configuration requires separate review"));
             }
         }
-        let common = linux::open_root(&self.common_dir)?;
-        let primary = linux::open_root(&self.git_dir)?;
         for (dir, path) in [
             (&common, "objects/info/alternates"),
             (&common, "objects/info/http-alternates"),
