@@ -5,6 +5,10 @@ use crate::{
     linux,
     sqlite::{Db, Value::*},
 };
+use rmcp::model::{
+    Implementation, InitializeRequestParams, InitializeResult, ProtocolVersion, ServerCapabilities,
+    ToolsCapability,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -16,7 +20,7 @@ use std::{
 };
 
 const GRANT: &str = "mcp_grant";
-const PROTOCOL: &str = "2025-11-25";
+const PROTOCOL: ProtocolVersion = ProtocolVersion::V_2025_11_25;
 const MAX_LINE: usize = 16 * 1024;
 const MAX_LIMIT: usize = 20;
 const MAX_EXCERPT: usize = 2048;
@@ -396,14 +400,29 @@ fn serve(locations: &Locations, grant: &str) -> io::Result<()> {
             continue;
         };
         let result = match (server.state, method.unwrap()) {
-            (0, "initialize")
-                if message["params"]["protocolVersion"].is_string()
-                    && message["params"]["clientInfo"].is_object()
-                    && message["params"]["capabilities"].is_object() =>
-            {
+            (0, "initialize") => {
+                if serde_json::from_value::<InitializeRequestParams>(message["params"].clone())
+                    .is_err()
+                {
+                    write(
+                        &mut output,
+                        &error(id, INVALID_PARAMS, "invalid initialize request"),
+                    )?;
+                    continue;
+                }
                 server.state = 1;
-                json!({"protocolVersion":PROTOCOL,"capabilities":{"tools":{"listChanged":false}},
-                    "serverInfo":{"name":"devatlas","version":env!("CARGO_PKG_VERSION")}})
+                let mut tools = ToolsCapability::default();
+                tools.list_changed = Some(false);
+                let mut capabilities = ServerCapabilities::default();
+                capabilities.tools = Some(tools);
+                serde_json::to_value(
+                    InitializeResult::new(capabilities)
+                        .with_protocol_version(PROTOCOL)
+                        .with_server_info(Implementation::new(
+                            "devatlas",
+                            env!("CARGO_PKG_VERSION"),
+                        )),
+                )?
             }
             (_, "ping") => json!({}),
             (2, "tools/list") => tool_list(&grant),

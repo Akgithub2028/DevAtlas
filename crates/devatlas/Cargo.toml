@@ -11,6 +11,7 @@ pipe-tests = []
 [dependencies]
 blake3 = "=1.8.8"
 libc = "=0.2.191"
+rmcp = { version = "=3.2.0", default-features = false }
 regex = "=1.13.2"
 tantivy = { version = "=0.27.0", default-features = false, features = ["mmap", "lz4-compression"] }
 tokio = { version = "=1.54.1", features = ["io-util", "net", "rt", "sync", "time"] }
