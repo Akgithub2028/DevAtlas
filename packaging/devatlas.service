@@ -1,0 +1,21 @@
+[Unit]
+Description=DevAtlas local workspace index
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/devatlasd --foreground
+Restart=on-failure
+RestartSec=2s
+UMask=0077
+NoNewPrivileges=yes
+Nice=5
+IOWeight=25
+CPUWeight=30
+MemoryHigh=96M
+MemoryMax=192M
+TasksMax=32
+
+[Install]
+WantedBy=default.target

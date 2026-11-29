@@ -1,0 +1,91 @@
+syntax = "proto3";
+package devatlas.v1;
+
+// Each message is preceded by a four-byte unsigned big-endian size.
+// A connection carries one request/response. Protocol version is negotiated per request.
+enum Operation {
+  UNSPECIFIED = 0;
+  STATUS = 1;
+  ADD_ROOT = 2;
+  REMOVE_ROOT = 3;
+  LIST_ROOTS = 4;
+  SCAN = 5;
+  SEARCH = 6;
+  GET_HIT = 7;
+  RESOLVE_LOCATION = 8;
+  CANCEL = 9;
+}
+
+enum QueryMode {
+  LEXICAL = 0;
+  LITERAL = 1;
+  REGEX = 2;
+}
+
+message Request {
+  uint64 major = 1;
+  uint64 minor = 2;
+  uint64 id = 3;
+  Operation op = 4;
+  string workspace = 5;
+  string query = 6;
+  bytes path = 7;
+  string root = 8;
+  string hit = 9;
+  uint64 limit = 10;
+  string cursor = 11;
+  QueryMode mode = 12;
+  bool fold = 13;
+  bool poll = 14;
+  uint64 deadline_ms = 15;
+}
+
+message Hit {
+  string id = 1;
+  string root = 2;
+  string workspace = 3;
+  bytes path = 4;
+  string kind = 5;
+  uint64 revision = 6;
+  uint64 line = 7;
+  uint64 offset = 8;
+  string snippet = 9;
+  uint64 match_start = 10;
+  uint64 match_end = 11;
+  string state = 12;
+}
+
+message RootInfo {
+  string id = 1;
+  string workspace = 2;
+  bytes path = 3;
+  string coverage = 4;
+  string job = 5;
+  uint64 watched = 6;
+  uint64 last_reconciled = 7;
+  bool poll = 8;
+}
+
+message Response {
+  uint64 major = 1;
+  uint64 minor = 2;
+  uint64 id = 3;
+  string error = 4;
+  string message = 5;
+  repeated Hit hits = 6;
+  repeated RootInfo roots = 7;
+  string cursor = 8;
+  bool partial = 9;
+  uint64 files = 10;
+  uint64 content_files = 11;
+  uint64 bytes = 12;
+  uint64 limit = 13;
+  uint64 generation = 14;
+  uint64 checkpoint = 15;
+  uint64 pending = 16;
+  uint64 free = 17;
+  uint64 watch_overflows = 18;
+  uint64 extraction_pending = 19;
+  bool rebuilding = 20;
+  bool write_paused = 21;
+}
