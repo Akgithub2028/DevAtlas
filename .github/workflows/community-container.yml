@@ -1,0 +1,64 @@
+name: Publish Community container
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: community-ghcr
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Verify the published Debian artifact
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          release=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest")
+          tag=$(jq -er .tag_name <<< "$release")
+          [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          version=${tag#v}
+          asset="devatlas_${version}_amd64.deb"
+          digest=$(jq -er --arg asset "$asset" '.assets[] | select(.name == $asset) | .digest' <<< "$release")
+          [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
+          context="$RUNNER_TEMP/devatlas-oci"
+          mkdir -p "$context"
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "$asset" --dir "$context"
+          printf '%s  %s\n' "${digest#sha256:}" "$context/$asset" | sha256sum -c
+          mv "$context/$asset" "$context/devatlas.deb"
+          cp packaging/container/Dockerfile "$context/Dockerfile"
+          printf 'version=%s\ncontext=%s\nimage=ghcr.io/%s\n' "$version" "$context" "${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+
+      - name: Build and test local workspace search
+        env:
+          IMAGE: ${{ steps.release.outputs.image }}
+          VERSION: ${{ steps.release.outputs.version }}
+          CONTEXT: ${{ steps.release.outputs.context }}
+        shell: bash
+        run: |
+          docker build --platform linux/amd64 --build-arg "DEVATLAS_VERSION=$VERSION" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            -t "$IMAGE:$VERSION" "$CONTEXT"
+          sh packaging/container/smoke.sh "$IMAGE:$VERSION" "$VERSION"
+
+      - name: Publish the verified image to GitHub Packages
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+          IMAGE: ${{ steps.release.outputs.image }}
+          VERSION: ${{ steps.release.outputs.version }}
+        shell: bash
+        run: |
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE:$VERSION"
+          docker tag "$IMAGE:$VERSION" "$IMAGE:latest"
+          docker push "$IMAGE:latest"
