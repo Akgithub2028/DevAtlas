@@ -6,6 +6,7 @@ import Gtk from 'gi://Gtk?version=4.0';
 import Pango from 'gi://Pango';
 
 import {APP, fileUri, flatpak, hostCall, request, startDaemon} from './client.mjs';
+import {bindShortcut} from './shortcuts.mjs';
 
 const modes = ['Lexical', 'Hybrid', 'Semantic', 'Literal', 'Regex'];
 const flags = [[], ['--hybrid'], ['--semantic'], ['--literal'], ['--regex']];
@@ -20,6 +21,7 @@ let selectedRoot = '';
 let timer = 0;
 let inflight = null;
 let requestId = null;
+let portalBinding = 0;
 let daemonReady = Promise.resolve();
 let sequence = 0;
 
@@ -395,8 +397,32 @@ async function showSettings() {
     processing.add(pause);
     for (const pack of status?.models?.packs || [])
         processing.add(new Adw.ActionRow({title: pack.name, subtitle: `${pack.state} · ${(pack.bytes / 1_000_000).toFixed(1)} MB`}));
+    const shortcuts = new Adw.PreferencesGroup({title: 'Shortcuts'});
+    const shortcut = new Adw.ActionRow({title: portalBinding ? 'Global shortcut active' : 'Register a global shortcut',
+        subtitle: 'In-app search shortcut: Ctrl+K', activatable: !portalBinding});
+    shortcut.connect('activated', async () => {
+        if (portalBinding)
+            return;
+        shortcut.set_activatable(false);
+        try {
+            portalBinding = await bindShortcut(token => {
+                if (token)
+                    window.set_startup_id(token);
+                window.present();
+                query.grab_focus();
+            });
+            application.hold();
+            shortcut.set_title('Global shortcut active');
+        } catch {
+            shortcut.set_title('Desktop shortcut setup');
+            shortcut.set_subtitle('Set a custom shortcut in system settings for devatlas open-search.');
+            shortcut.set_activatable(true);
+        }
+    });
+    shortcuts.add(shortcut);
     page.add(workspaces);
     page.add(processing);
+    page.add(shortcuts);
     dialog.add(page);
     settings = dialog;
     dialog.present(window);
@@ -408,6 +434,12 @@ function activate() {
         return;
     }
     window = new Adw.ApplicationWindow({application, title: 'DevAtlas', default_width: 870, default_height: 670});
+    window.connect('close-request', () => {
+        if (!portalBinding)
+            return false;
+        window.hide();
+        return true;
+    });
     overlay = new Adw.ToastOverlay();
     const header = new Adw.HeaderBar();
     const settingsButton = accessible(new Gtk.Button({icon_name: 'emblem-system-symbolic',
