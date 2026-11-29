@@ -31,16 +31,16 @@ CREATE TABLE IF NOT EXISTS enrichments(
 CREATE INDEX IF NOT EXISTS enrichment_queue ON enrichments(state,id);
 CREATE INDEX IF NOT EXISTS enrichment_bodies ON enrichments(id) WHERE body<>'';
 CREATE TRIGGER IF NOT EXISTS enrich_new AFTER INSERT ON files
-WHEN new.kind IN ('pdf','image','audio','video','notebook') OR (new.kind='code' AND new.ext IN ('py','rs','js','jsx','mjs','cjs','ts','tsx','go','c','h','cpp','cc','cxx','hpp','hh','hxx')) BEGIN
+WHEN new.kind IN ('pdf','image','audio','video','notebook') OR (new.kind='config' AND new.ext IN ('json','toml','yaml','yml','ini')) OR (new.kind='code' AND new.ext IN ('py','rs','js','jsx','mjs','cjs','ts','tsx','go','c','h','cpp','cc','cxx','hpp','hh','hxx')) BEGIN
     INSERT INTO enrichments(id,rev) VALUES(new.id,new.rev);
 END;
 CREATE TRIGGER IF NOT EXISTS enrich_changed AFTER UPDATE OF rev ON files
 WHEN new.rev<>old.rev BEGIN
     DELETE FROM enrichments WHERE id=new.id;
-    INSERT INTO enrichments(id,rev) SELECT new.id,new.rev WHERE new.kind IN ('pdf','image','audio','video','notebook') OR (new.kind='code' AND new.ext IN ('py','rs','js','jsx','mjs','cjs','ts','tsx','go','c','h','cpp','cc','cxx','hpp','hh','hxx'));
+    INSERT INTO enrichments(id,rev) SELECT new.id,new.rev WHERE new.kind IN ('pdf','image','audio','video','notebook') OR (new.kind='config' AND new.ext IN ('json','toml','yaml','yml','ini')) OR (new.kind='code' AND new.ext IN ('py','rs','js','jsx','mjs','cjs','ts','tsx','go','c','h','cpp','cc','cxx','hpp','hh','hxx'));
 END;
 INSERT OR IGNORE INTO enrichments(id,rev)
-    SELECT id,rev FROM files WHERE kind IN ('pdf','image','audio','video','notebook') OR (kind='code' AND ext IN ('py','rs','js','jsx','mjs','cjs','ts','tsx','go','c','h','cpp','cc','cxx','hpp','hh','hxx'));
+    SELECT id,rev FROM files WHERE kind IN ('pdf','image','audio','video','notebook') OR (kind='config' AND ext IN ('json','toml','yaml','yml','ini')) OR (kind='code' AND ext IN ('py','rs','js','jsx','mjs','cjs','ts','tsx','go','c','h','cpp','cc','cxx','hpp','hh','hxx'));
 ";
 
 #[derive(serde::Deserialize, serde::Serialize)]
@@ -70,7 +70,11 @@ impl Job {
         (Stamp::from(file.metadata().ok()?) == self.stamp).then_some(file)
     }
 
-    fn extract(&self, cancelled: &AtomicBool, data: &std::path::Path) -> std::result::Result<Extraction, Error> {
+    fn extract(
+        &self,
+        cancelled: &AtomicBool,
+        data: &std::path::Path,
+    ) -> std::result::Result<Extraction, Error> {
         if self.stamp.size < 0 || self.stamp.size > 256 * 1024 * 1024 {
             return Err(Error::OutputLimit);
         }
@@ -121,15 +125,22 @@ impl Enricher {
         self.active.is_some()
     }
 
-    pub fn step(&mut self, db: &Db, roots: &[Root]) -> Result<bool> {
+    pub fn cancel(&self) {
+        if let Some((_, token, _)) = &self.active {
+            token.store(true, Ordering::Relaxed);
+        }
+    }
+
+    pub fn step(&mut self, db: &Db, roots: &[Root], paused: bool) -> Result<bool> {
         if let Some((receiver, cancelled, root)) = &self.active {
             if !roots.iter().any(|r| r.id == *root && current(r)) {
                 cancelled.store(true, Ordering::Relaxed);
             }
             match receiver.try_recv() {
                 Ok((job, result)) => {
+                    let keep = !cancelled.load(Ordering::Relaxed);
                     self.active = None;
-                    if roots.iter().any(|r| r.id == job.root.id && current(r)) {
+                    if keep && roots.iter().any(|r| r.id == job.root.id && current(r)) {
                         let fingerprint = self
                             .fingerprints
                             .iter()
@@ -142,6 +153,9 @@ impl Enricher {
                 Err(mpsc::TryRecvError::Empty) => return Ok(false),
                 Err(mpsc::TryRecvError::Disconnected) => self.active = None,
             }
+        }
+        if paused {
+            return Ok(false);
         }
         if self
             .checked
@@ -191,6 +205,7 @@ impl Enricher {
         self.fingerprints = [
             ("notebook", &[][..]),
             ("code", &[][..]),
+            ("config", &[][..]),
             (
                 "pdf",
                 &[
@@ -213,10 +228,19 @@ impl Enricher {
             if matches!(kind, "audio" | "video") {
                 use std::fmt::Write;
                 let stamp = crate::packs::fingerprint(&self.data, "whisper");
-                let runtime = crate::speech::executable().and_then(|p| std::fs::metadata(p).ok()).map(Stamp::from);
+                let runtime = crate::speech::executable()
+                    .and_then(|p| std::fs::metadata(p).ok())
+                    .map(Stamp::from);
                 let _ = write!(fingerprint, ":{stamp:?}:{runtime:?}");
             }
             use std::fmt::Write;
+            if matches!(kind, "pdf" | "image" | "video") {
+                let ocr = crate::packs::fingerprint(&self.data, "ocr");
+                let runtime = extract::ocr_runtime()
+                    .and_then(|p| std::fs::metadata(p.join("bin/tesseract")).ok())
+                    .map(Stamp::from);
+                let _ = write!(fingerprint, ":{ocr:?}:{runtime:?}");
+            }
             for tool in tools {
                 let stamp = std::fs::metadata(tool).ok().map(Stamp::from);
                 let _ = write!(fingerprint, ":{tool}:{stamp:?}");

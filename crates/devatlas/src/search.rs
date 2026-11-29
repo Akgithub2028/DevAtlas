@@ -42,6 +42,7 @@ pub fn root_info(root: Root) -> ipc::RootInfo {
         last_reconciled: root.last_scan as u64,
         poll: root.poll,
         notebook_outputs: root.notebook_outputs,
+        shell_search: root.shell_search,
     }
 }
 
@@ -92,6 +93,20 @@ pub fn status(storage: &Storage, request: &Request) -> Result<Response> {
             JOIN files f ON f.id=e.id JOIN roots r ON r.id=f.root WHERE e.state NOT IN ('queued','indexed')
             AND (?1='' OR r.workspace=?1) AND r.coverage!='revoked'", scope)? as u64;
         response.sandbox_abi = crate::worker::sandbox_abi().max(0) as u64;
+        response.enrichment_pause = storage.enrichment_pause.read().unwrap().to_string();
+        response.vector_count = db.scalar(
+            "SELECT count(*) FROM vectors v JOIN roots r ON r.id=v.root
+            WHERE (?1='' OR r.workspace=?1) AND r.coverage!='revoked'",
+            scope,
+        )? as u64;
+        response.vector_failed = db.scalar(
+            "SELECT count(*) FROM vector_jobs j JOIN files f ON f.id=j.file
+            JOIN roots r ON r.id=f.root WHERE j.state='unavailable'
+            AND (?1='' OR r.workspace=?1) AND r.coverage!='revoked'",
+            scope,
+        )? as u64;
+        response.model_status = serde_json::to_string(&crate::packs::status(&storage.dir))
+            .map_err(|_| Failure("unavailable", "model status unavailable"))?;
         let clock = storage.snapshot()?.clock;
         response.checkpoint = clock.sequence as u64;
         response.generation = clock.generation as u64;
@@ -209,12 +224,12 @@ impl Query {
         let mut filters = Vec::new();
         let mut terms = Vec::new();
         let regex = match req.mode {
-            ipc::LEXICAL => {
+            ipc::LEXICAL | ipc::SEMANTIC | ipc::HYBRID | ipc::IMAGE_EXAMPLE => {
                 for token in tokens(&req.query)? {
                     match token.split_once(':') {
                         Some((
                             key @ ("name" | "path" | "kind" | "ext" | "project" | "after"
-                            | "before" | "symbol" | "import"),
+                            | "before" | "symbol" | "import" | "key"),
                             value,
                         )) => {
                             if value.is_empty() {
@@ -254,6 +269,12 @@ struct MatchContext<'a> {
 }
 
 pub(crate) fn run(storage: &Storage, req: &Request, budget: &RequestBudget) -> Result<Response> {
+    if req.shell_only && req.mode != ipc::LEXICAL {
+        return Err(Failure(
+            "unsupported",
+            "Shell search only supports lexical queries",
+        ));
+    }
     let query = Query::parse(req)?;
     let db = storage.read()?;
     db.cancel_during(&|| budget.expired(), || {
@@ -262,13 +283,19 @@ pub(crate) fn run(storage: &Storage, req: &Request, budget: &RequestBudget) -> R
             .iter()
             .any(|f| f.key == "kind" && f.value == "git")
         {
-            if !req.cursor.is_empty() || query.filters.iter().any(|f| f.key != "kind") {
+            if req.shell_only
+                || !req.cursor.is_empty()
+                || query.filters.iter().any(|f| f.key != "kind")
+            {
                 return Err(Failure(
                     "unsupported",
                     "Git history supports workspace and root scope",
                 ));
             }
             return crate::git::search(&db, req, &query.terms, budget);
+        }
+        if req.mode >= ipc::SEMANTIC {
+            return semantic(storage, &db, req, &query, budget);
         }
         for _ in 0..2 {
             match run_query(storage, &db, req, &query, budget) {
@@ -295,6 +322,7 @@ fn run_query(
         .iter()
         .filter(|r| {
             r.coverage != "revoked"
+                && (!req.shell_only || r.shell_search)
                 && (req.workspace.is_empty() || r.workspace == req.workspace)
                 && (req.root.is_empty() || req.root == r.id)
         })
@@ -384,6 +412,13 @@ fn run_query(
             }
         }
     }
+    if req.shell_only {
+        for hit in &mut response.hits {
+            hit.snippet.clear();
+            hit.match_start = 0;
+            hit.match_end = 0;
+        }
+    }
     drop(stmt);
     db.exec("COMMIT")?;
     if db.scalar(
@@ -461,6 +496,7 @@ fn candidate_query(
             "kind" => projection::term(fields.kind, &value),
             "ext" => projection::term(fields.ext, value.trim_start_matches('.')),
             "project" => continue,
+            "key" => projection::term(fields.anchor_name, &format!("config_key:{value}")),
             "symbol" | "import" => {
                 projection::term(fields.anchor_name, &format!("{}:{value}", filter.key))
             }
@@ -579,7 +615,7 @@ fn candidate(
         .query
         .filters
         .iter()
-        .filter(|f| matches!(f.key.as_str(), "symbol" | "import"))
+        .filter(|f| matches!(f.key.as_str(), "symbol" | "import" | "key"))
         .collect();
     let found = locate(&body);
     let mut spans = spans(stmt);
@@ -589,7 +625,8 @@ fn candidate(
             if let Some(chunk) = extracted.get(span.start..span.end) {
                 let matched = locate(chunk);
                 let selected = selectors.iter().all(|f| {
-                    f.key == span.anchor.kind
+                    (f.key == span.anchor.kind
+                        || f.key == "key" && span.anchor.kind == "config_key")
                         && f.value.to_lowercase() == span.anchor.symbol.to_lowercase()
                 });
                 if selected && (matched.is_some() || !selectors.is_empty()) {
@@ -743,6 +780,38 @@ fn dependency(hit: &mut Hit, root: &Root, dir: &File, relative: &Path) {
 }
 
 pub fn get_hit(storage: &Storage, request: &Request) -> Result<Response> {
+    if request.shell_only && (request.hit.starts_with("g.") || request.hit.starts_with("v.")) {
+        return Err(Failure(
+            "unsupported",
+            "Shell search only activates lexical hits",
+        ));
+    }
+    if let Some(key) = request.hit.strip_prefix("v.") {
+        let key = key
+            .parse()
+            .map_err(|_| Failure("invalid_request", "invalid semantic result ID"))?;
+        let db = storage.read()?;
+        let roots = catalog::roots(&db)?;
+        let refs = roots.iter().collect::<Vec<_>>();
+        let hit = vector_hit(storage, &db, request, &refs, key, None)?.ok_or(Failure(
+            "stale_revision",
+            "semantic result is no longer available",
+        ))?;
+        if db.scalar(
+            "SELECT EXISTS(SELECT 1 FROM roots WHERE id=?1 AND coverage!='revoked')",
+            &[Text(&hit.root)],
+        )? == 0
+        {
+            return Err(Failure(
+                "stale_revision",
+                "semantic result is no longer available",
+            ));
+        }
+        return Ok(Response {
+            hits: vec![hit],
+            ..Response::default()
+        });
+    }
     if request.hit.starts_with("g.") {
         return crate::git::get_hit(&storage.read()?, request);
     }
@@ -794,7 +863,10 @@ pub fn get_hit(storage: &Storage, request: &Request) -> Result<Response> {
         return Err(stale());
     }
     let root_id = stmt.text(9);
-    let root = roots.iter().find(|r| r.id == root_id).ok_or_else(stale)?;
+    let root = roots
+        .iter()
+        .find(|r| r.id == root_id && (!request.shell_only || r.shell_search))
+        .ok_or_else(stale)?;
     let dir = root.open().map_err(|_| stale())?;
     let relative = linux::path(stmt.blob(1));
     if !validate(root, &dir, relative, &stmt) {
@@ -826,15 +898,15 @@ pub fn get_hit(storage: &Storage, request: &Request) -> Result<Response> {
         hit
     };
     dependency(&mut hit, root, &dir, relative);
-    if request.op == ipc::RESOLVE {
+    if request.op == ipc::RESOLVE || request.shell_only {
         hit.snippet.clear();
         hit.match_start = 0;
         hit.match_end = 0;
     }
     drop(stmt);
     if db.scalar(
-        "SELECT EXISTS(SELECT 1 FROM roots WHERE id=?1 AND coverage!='revoked')",
-        &[Text(&root_id)],
+        "SELECT EXISTS(SELECT 1 FROM roots WHERE id=?1 AND coverage!='revoked' AND (?2=0 OR shell_search=1))",
+        &[Text(&root_id), Int(request.shell_only as i64)],
     )? == 0
     {
         return Err(stale());
@@ -865,26 +937,6 @@ fn bounded_regex(pattern: &str, fold: bool) -> Result<regex::Regex> {
         .nest_limit(64)
         .build()
         .map_err(|_| Failure("invalid_query", "invalid or unsupported regular expression"))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn case_fold_maps_back_to_source_bytes() {
-        assert_eq!(find_text("pré İfin", "i\u{307}f", true), Some((5, 8)));
-        assert_eq!(find_text("GPU:0", "gpu:0", false), None);
-    }
-
-    #[test]
-    fn regex_matches_unicode_and_rejects_unsupported_backtracking() {
-        assert!(bounded_regex(r"(a)\1", false).is_err());
-        let ordinary = bounded_regex(r"\bfp(16|32)\b", false).unwrap();
-        let hit = ordinary.find("at fp16").unwrap();
-        assert_eq!((hit.start(), hit.end()), (3, 7));
-        assert!(bounded_regex("CAFÉ", true).unwrap().is_match("café"));
-    }
 }
 
 pub(crate) fn inspect(storage: &Storage, request: &Request) -> Result<Response> {
@@ -1056,4 +1108,392 @@ pub(crate) fn preview(
         response.preview = png;
     }
     Ok(response)
+}
+
+fn semantic(
+    storage: &Storage,
+    db: &Db,
+    req: &Request,
+    query: &Query,
+    budget: &RequestBudget,
+) -> Result<Response> {
+    use crate::inference::{self, Space};
+    use std::time::{Duration, Instant};
+    let hybrid = req.mode == ipc::HYBRID;
+    if !req.cursor.is_empty() {
+        return Err(Failure(
+            "unsupported",
+            "semantic results are bounded to one page",
+        ));
+    }
+    let policy_generation = db.scalar(
+        "SELECT value FROM settings WHERE key='policy_generation'",
+        &[],
+    )?;
+    let limit = if req.limit == 0 {
+        20
+    } else {
+        req.limit as usize
+    };
+    let mut lexical = Response::default();
+    if hybrid {
+        let mut ordinary = req.clone();
+        ordinary.mode = ipc::LEXICAL;
+        ordinary.limit = req.limit.max(48);
+        lexical = run_query(storage, db, &ordinary, query, budget)?;
+    }
+    let meaningful = !query.terms.is_empty() || req.mode == ipc::IMAGE_EXAMPLE;
+    if !meaningful {
+        if hybrid {
+            lexical.hits.truncate(limit);
+            lexical.cursor.clear();
+            return Ok(lexical);
+        }
+        return Err(Failure(
+            "invalid_query",
+            "provide text or an approved image example",
+        ));
+    }
+    let spaces = [Space::Text, Space::Clip];
+    let available: Vec<_> = spaces
+        .into_iter()
+        .filter_map(|space| {
+            if req.mode == ipc::IMAGE_EXAMPLE && space != Space::Clip {
+                return None;
+            }
+            inference::fingerprint(&storage.dir, space).map(|fingerprint| (space, fingerprint))
+        })
+        .collect();
+    if available.is_empty() {
+        if hybrid {
+            lexical.hits.truncate(limit);
+            lexical.cursor.clear();
+            return Ok(lexical);
+        }
+        return Err(Failure(
+            "unavailable",
+            "install a verified CPU pack and the encoder runtime",
+        ));
+    }
+    let Ok(_lane) = crate::vectors::FOREGROUND.try_lock() else {
+        if hybrid {
+            lexical.partial = true;
+            lexical.hits.truncate(limit);
+            lexical.cursor.clear();
+            return Ok(lexical);
+        }
+        return Err(Failure("busy", "CPU encoder is serving another query"));
+    };
+    let all_roots = catalog::roots(db)?;
+    let roots: Vec<_> = all_roots
+        .iter()
+        .filter(|r| {
+            r.coverage != "revoked"
+                && (req.root.is_empty() || r.id == req.root)
+                && (req.workspace.is_empty() || r.workspace == req.workspace)
+                && query
+                    .filters
+                    .iter()
+                    .filter(|f| f.key == "project")
+                    .all(|f| f.value == r.workspace)
+        })
+        .collect();
+    let pixels = if req.mode == ipc::IMAGE_EXAMPLE {
+        let source = inspect(storage, req)?
+            .hits
+            .into_iter()
+            .next()
+            .filter(|hit| hit.kind == "image")
+            .ok_or(Failure(
+                "invalid_request",
+                "example must be an approved indexed image",
+            ))?;
+        let root = roots.iter().find(|r| r.id == source.root).ok_or(Failure(
+            "permission_denied",
+            "example is outside the search scope",
+        ))?;
+        let dir = root
+            .open()
+            .map_err(|_| Failure("stale_revision", "example root is unavailable"))?;
+        let relative = linux::path(&source.path)
+            .strip_prefix(&root.path)
+            .map_err(|_| Failure("permission_denied", "example is outside the search scope"))?;
+        let file = linux::open_beneath(&dir, relative, false)
+            .and_then(|f| linux::readable(&f))
+            .map_err(|_| Failure("stale_revision", "image example changed"))?;
+        let stamp = catalog::stamp_by_path(db, &root.id, relative, source.revision as i64)?
+            .ok_or(Failure("stale_revision", "image example changed"))?;
+        if source.path != req.path
+            || file
+                .metadata()
+                .map_or(true, |m| linux::Stamp::from(m) != stamp)
+            || stamp.size > 256 * 1024 * 1024
+        {
+            return Err(Failure("stale_revision", "image example changed"));
+        }
+        let input = crate::extract::Input {
+            file: &file,
+            deadline: Instant::now() + Duration::from_secs(4),
+            cancelled: &|| budget.expired(),
+        };
+        let pixels = crate::vectors::image_bytes(&input)
+            .map_err(|_| Failure("unavailable", "image example could not be decoded"))?;
+        inspect(storage, req)?;
+        Some(pixels)
+    } else {
+        None
+    };
+    let text = [query.terms.join(" ")];
+    let mut channels = Vec::new();
+    let mut partial = false;
+    for (space, fingerprint) in available {
+        if budget.expired() {
+            break;
+        }
+        let cancelled = || budget.expired();
+        let encoded = match &pixels {
+            Some(bytes) => inference::image(&storage.dir, bytes, Duration::from_secs(6), cancelled),
+            None => inference::query(
+                &storage.dir,
+                space,
+                &text,
+                Duration::from_secs(6),
+                cancelled,
+            ),
+        };
+        let Ok(encoded) = encoded else {
+            partial = true;
+            continue;
+        };
+        partial |= encoded.truncated[0];
+        let (keys, limited) = crate::vectors::candidates(
+            storage,
+            db,
+            &roots,
+            (space, fingerprint),
+            &encoded.vectors[0],
+            !query.filters.is_empty(),
+            &cancelled,
+        )?;
+        partial |= limited;
+        let mut hits = Vec::new();
+        let mut paths = std::collections::HashSet::new();
+        for key in keys {
+            if budget.expired() {
+                break;
+            }
+            if let Some(hit) = vector_hit(storage, db, req, &roots, key, Some(query))? {
+                if paths.insert(hit.path.clone()) {
+                    hits.push(hit);
+                }
+            }
+        }
+        channels.push(hits);
+    }
+    if budget.expired() {
+        return Err(Failure("deadline_exceeded", "semantic query interrupted"));
+    }
+    if channels.is_empty() && !hybrid {
+        return Err(Failure(
+            "unavailable",
+            "CPU encoder could not load the model",
+        ));
+    }
+    if db.scalar(
+        "SELECT value FROM settings WHERE key='policy_generation'",
+        &[],
+    )? != policy_generation
+    {
+        return Err(Failure(
+            "stale_cursor",
+            "root policy changed, restart this search",
+        ));
+    }
+    let phrase = query.terms.join(" ").to_lowercase();
+    let exact_intent = |hit: &Hit| {
+        let name = linux::path(&hit.path)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default()
+            .to_lowercase();
+        name == phrase
+            || String::from_utf8_lossy(&hit.path).to_lowercase() == phrase
+            || hit
+                .locations
+                .first()
+                .is_some_and(|l| l.kind == "symbol" && l.symbol.to_lowercase() == phrase)
+    };
+    let mut ranks = std::collections::BTreeMap::<Vec<u8>, (Hit, f64, bool)>::new();
+    let mut fuse = |hits: Vec<Hit>, lexical: bool| {
+        for (index, mut hit) in hits.into_iter().enumerate() {
+            let exact = lexical && exact_intent(&hit);
+            if lexical && hit.evidence.is_empty() {
+                hit.evidence = "lexical".into();
+            }
+            let entry = ranks
+                .entry(hit.path.clone())
+                .or_insert((hit.clone(), 0.0, false));
+            if exact || entry.0.locations.is_empty() && !hit.locations.is_empty() {
+                entry.0 = hit;
+            }
+            entry.1 += 1.0 / (61 + index) as f64;
+            entry.2 |= exact;
+        }
+    };
+    fuse(std::mem::take(&mut lexical.hits), true);
+    for hits in channels {
+        fuse(hits, false);
+    }
+    let mut hits: Vec<_> = ranks.into_values().collect();
+    hits.sort_by(|(a, ar, ae), (b, br, be)| {
+        be.cmp(ae)
+            .then_with(|| br.total_cmp(ar))
+            .then_with(|| a.path.cmp(&b.path))
+    });
+    lexical.hits = hits
+        .into_iter()
+        .take(limit)
+        .map(|(hit, _, _)| hit)
+        .collect();
+    lexical.cursor.clear();
+    lexical.partial |= partial;
+    Ok(lexical)
+}
+
+fn vector_hit(
+    storage: &Storage,
+    db: &Db,
+    req: &Request,
+    roots: &[&Root],
+    key: i64,
+    query: Option<&Query>,
+) -> Result<Option<Hit>> {
+    use crate::inference::{self, Space};
+    let mut row = db.prepare(&format!(
+        "{SELECT},v.space,v.fingerprint,v.anchor,v.offset,v.end,f.ext,f.mtime
+         FROM vectors v JOIN files f ON f.id=v.file AND f.rev=v.rev
+         JOIN roots rt ON rt.id=f.root JOIN revisions r ON r.id=f.id AND r.rev=f.rev
+         {ENRICHMENT_JOIN} WHERE v.id=?1 AND rt.coverage!='revoked'
+         AND v.generation=coalesce(e.generation,0)"
+    ))?;
+    row.bind(&[Int(key)])?;
+    if !row.next()? {
+        return Ok(None);
+    }
+    let space = if row.int(18) == 1 {
+        Space::Text
+    } else {
+        Space::Clip
+    };
+    if inference::fingerprint(&storage.dir, space) != Some(row.int(19)) {
+        return Ok(None);
+    }
+    let root_id = row.text(9);
+    let Some(root) = roots.iter().find(|r| {
+        r.id == root_id
+            && (req.root.is_empty() || r.id == req.root)
+            && (req.workspace.is_empty() || r.workspace == req.workspace)
+    }) else {
+        return Ok(None);
+    };
+    let relative = linux::path(row.blob(1));
+    let anchor = usize::try_from(row.int(20))
+        .ok()
+        .and_then(|index| spans(&row).into_iter().nth(index).map(|span| (index, span)));
+    if let Some(query) = query {
+        let matches = query.filters.iter().all(|filter| {
+            let value = filter.value.to_lowercase();
+            match filter.key.as_str() {
+                "name" => row.text(14) == value,
+                "path" => std::path::Path::new(&row.text(13)).starts_with(&value),
+                "kind" => row.text(8) == value,
+                "ext" => row.text(23) == value.trim_start_matches('.'),
+                "project" => root.workspace == filter.value,
+                "after" => timestamp(&value).is_some_and(|time| row.int(24) >= time),
+                "before" => timestamp(&value).is_some_and(|time| row.int(24) < time),
+                "key" => anchor.as_ref().is_some_and(|(_, span)| {
+                    span.anchor.kind == "config_key" && span.anchor.symbol.to_lowercase() == value
+                }),
+                "import" | "symbol" => anchor.as_ref().is_some_and(|(_, span)| {
+                    span.anchor.kind == filter.key && span.anchor.symbol.to_lowercase() == value
+                }),
+                _ => false,
+            }
+        });
+        if !matches {
+            return Ok(None);
+        }
+    }
+    let Ok(directory) = root.open() else {
+        return Ok(None);
+    };
+    if !validate(root, &directory, relative, &row) {
+        return Ok(None);
+    }
+    let mut hit = if let Some((index, span)) = anchor {
+        let body = row.text(15);
+        let Some(chunk) = body.get(span.start..span.end) else {
+            return Ok(None);
+        };
+        enriched_hit(&row, root, relative, chunk, None, index, span.anchor)
+    } else {
+        let body = row.text(11);
+        let extent = if space == Space::Text {
+            Some((row.int(21) as usize, row.int(22) as usize)).filter(|&(start, end)| {
+                start < end && body.is_char_boundary(start) && body.is_char_boundary(end)
+            })
+        } else {
+            None
+        };
+        let mut hit = to_hit(&row, root, relative, &body, extent);
+        if space == Space::Clip {
+            hit.locations.push(ipc::Location {
+                kind: if hit.kind == "video" {
+                    "media"
+                } else {
+                    "image"
+                }
+                .into(),
+                ..ipc::Location::default()
+            });
+        } else {
+            hit.match_start = 0;
+            hit.match_end = 0;
+        }
+        hit
+    };
+    hit.id = format!("v.{key}");
+    hit.evidence = if space == Space::Clip {
+        "visual_similarity"
+    } else {
+        "text_similarity"
+    }
+    .into();
+    dependency(&mut hit, root, &directory, relative);
+    if req.op == ipc::RESOLVE {
+        hit.snippet.clear();
+        hit.match_start = 0;
+        hit.match_end = 0;
+    }
+    Ok(Some(hit))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn case_fold_maps_back_to_source_bytes() {
+        assert_eq!(find_text("pré İfin", "i\u{307}f", true), Some((5, 8)));
+        assert_eq!(find_text("GPU:0", "gpu:0", false), None);
+    }
+
+    #[test]
+    fn regex_matches_unicode_and_rejects_unsupported_backtracking() {
+        assert!(bounded_regex(r"(a)\1", false).is_err());
+        let ordinary = bounded_regex(r"\bfp(16|32)\b", false).unwrap();
+        let hit = ordinary.find("at fp16").unwrap();
+        assert_eq!((hit.start(), hit.end()), (3, 7));
+        assert!(bounded_regex("CAFÉ", true).unwrap().is_match("café"));
+    }
 }

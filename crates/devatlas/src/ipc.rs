@@ -24,10 +24,16 @@ pub const RESOLVE: u64 = 8;
 pub const CANCEL: u64 = 9;
 pub const INSPECT: u64 = 10;
 pub const PREVIEW: u64 = 11;
+pub const ENRICHMENT: u64 = 12;
+pub const ROOT_SHELL: u64 = 13;
+pub const ROOT_GIT: u64 = 14;
 
 pub const LEXICAL: u64 = 0;
 pub const LITERAL: u64 = 1;
 pub const REGEX: u64 = 2;
+pub const SEMANTIC: u64 = 3;
+pub const HYBRID: u64 = 4;
+pub const IMAGE_EXAMPLE: u64 = 5;
 
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid protocol frame")
@@ -201,13 +207,13 @@ macro_rules! message {
 message!(Request,
     1 => major: int, 2 => minor: int, 3 => id: int, 4 => op: int, 5 => workspace: text,
     6 => query: text, 7 => path: bytes, 8 => root: text, 9 => hit: text, 10 => limit: int,
-    11 => cursor: text, 12 => mode: int, 13 => fold: flag, 14 => poll: flag, 15 => deadline_ms: int, 16 => notebook_outputs: flag,
+    11 => cursor: text, 12 => mode: int, 13 => fold: flag, 14 => poll: flag, 15 => deadline_ms: int, 16 => notebook_outputs: flag, 17 => shell_only: flag,
 );
 message!(Hit,
     1 => id: text, 2 => root: text, 3 => workspace: text, 4 => path: bytes, 5 => kind: text,
     6 => revision: int, 7 => line: int, 8 => offset: int, 9 => snippet: text, 10 => match_start: int,
     11 => match_end: int, 12 => state: text,
-    13 => locations: Location,
+    13 => locations: Location, 14 => evidence: text,
 );
 message!(Location,
     1 => kind: text, 2 => page: int, 3 => cell: text, 4 => index: int,
@@ -219,7 +225,7 @@ message!(Location,
 );
 message!(RootInfo,
     1 => id: text, 2 => workspace: text, 3 => path: bytes, 4 => coverage: text,
-    5 => job: text, 6 => watched: int, 7 => last_reconciled: int, 8 => poll: flag, 9 => notebook_outputs: flag,
+    5 => job: text, 6 => watched: int, 7 => last_reconciled: int, 8 => poll: flag, 9 => notebook_outputs: flag, 10 => shell_search: flag,
 );
 message!(Response,
     1 => major: int, 2 => minor: int, 3 => id: int, 4 => error: text, 5 => message: text,
@@ -227,6 +233,7 @@ message!(Response,
     10 => files: int, 11 => content_files: int, 12 => bytes: int, 13 => limit: int,
     14 => generation: int, 15 => checkpoint: int, 16 => pending: int, 17 => free: int, 18 => watch_overflows: int, 19 => extraction_pending: int, 20 => rebuilding: flag, 21 => write_paused: flag,
     22 => enrichment_pending: int, 23 => enrichment_partial: int, 24 => sandbox_abi: int, 25 => preview: bytes,
+    26 => enrichment_pause: text, 27 => vector_count: int, 28 => vector_failed: int, 29 => model_status: text,
 );
 
 impl Request {
@@ -240,7 +247,7 @@ impl Request {
             || self.root.len() > 64
             || self.hit.len() > 128
             || self.limit > 100
-            || self.mode > REGEX
+            || self.mode > IMAGE_EXAMPLE
             || self.deadline_ms > 30_000
         {
             return Err(invalid());
@@ -315,6 +322,39 @@ impl Locations {
 
     pub fn socket(&self) -> PathBuf {
         self.runtime.join("atlas.sock")
+    }
+
+    pub fn delete_local_data(&self) -> io::Result<()> {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::OpenOptionsExt;
+        self.prepare()?;
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(0o400000)
+            .open(self.state.join("daemon.lock"))?;
+        if unsafe { linux::flock(lock.as_raw_fd(), 2 | 4) } != 0 {
+            return Err(io::Error::other(
+                "stop the DevAtlas daemon before deleting local data",
+            ));
+        }
+        for folder in [&self.config, &self.data, &self.cache, &self.state] {
+            for file in fs::read_dir(folder)? {
+                let file = file?;
+                if folder == &self.state && file.file_name() == "daemon.lock" {
+                    continue;
+                }
+                if file.file_type()?.is_dir() {
+                    fs::remove_dir_all(file.path())?;
+                } else {
+                    fs::remove_file(file.path())?;
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn dirs(&self) -> [&Path; 5] {

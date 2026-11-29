@@ -15,7 +15,7 @@ use std::{
     collections::{HashSet, VecDeque},
     ffi::OsStr,
     fs::File,
-    os::unix::ffi::OsStrExt,
+    os::unix::{ffi::OsStrExt, fs::MetadataExt},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -62,7 +62,7 @@ pub(crate) fn discover(db: &Db, root: &Root, path: &Path, generation: i64) -> sq
         "INSERT INTO repositories(root,path,seen)
         SELECT ?1,?2,?3 WHERE EXISTS(SELECT 1 FROM repositories WHERE root=?1 AND path=?2)
         OR (SELECT count(*) FROM repositories) <?4
-        ON CONFLICT(root,path) DO UPDATE SET seen=excluded.seen",
+        ON CONFLICT(root,path) DO UPDATE SET seen=excluded.seen,refreshed=0",
         &[
             Text(&root.id),
             Blob(path.as_os_str().as_bytes()),
@@ -72,7 +72,96 @@ pub(crate) fn discover(db: &Db, root: &Root, path: &Path, generation: i64) -> sq
     )
 }
 
-fn git_dir(root: &Root, relative: &Path) -> Option<File> {
+#[derive(Clone, Debug)]
+pub(crate) struct Grant {
+    pub path: PathBuf,
+    pub dev: i64,
+    pub ino: i64,
+    pub birth: i64,
+}
+
+impl Grant {
+    fn open(&self) -> Option<File> {
+        let dir = linux::open_root(&self.path).ok()?;
+        let meta = dir.metadata().ok()?;
+        (meta.dev() as i64 == self.dev
+            && meta.ino() as i64 == self.ino
+            && (self.birth == 0 || linux::birth(&dir) == self.birth))
+            .then_some(dir)
+    }
+}
+
+pub(crate) fn set_grant(db: &Db, root: &Root, path: &Path) -> Result<()> {
+    let invalid = |_| {
+        Failure(
+            "invalid_request",
+            "Git metadata grant must name a readable local directory",
+        )
+    };
+    let grant = if path.as_os_str().is_empty() {
+        None
+    } else {
+        if !path.is_absolute()
+            || !path.file_name().is_some_and(|name| name == ".git")
+            || path
+                .components()
+                .any(|c| c == std::path::Component::ParentDir)
+        {
+            return Err(Failure(
+                "invalid_request",
+                "approve a specific .git metadata directory",
+            ));
+        }
+        let fd = linux::open_root(path).map_err(invalid)?;
+        let meta = fd.metadata().map_err(invalid)?;
+        Some((meta.dev() as i64, meta.ino() as i64, linux::birth(&fd)))
+    };
+    let (dev, ino, birth) = grant.unwrap_or_default();
+    db.transaction(|| {
+        db.run(
+            "UPDATE roots SET git_path=?2,git_dev=?3,git_ino=?4,git_birth=?5 WHERE id=?1",
+            &[
+                Text(&root.id),
+                Blob(path.as_os_str().as_bytes()),
+                Int(dev),
+                Int(ino),
+                Int(birth),
+            ],
+        )?;
+        db.run(
+            "DELETE FROM history WHERE repo IN (SELECT id FROM repositories WHERE root=?1)",
+            &[Text(&root.id)],
+        )?;
+        db.run(
+            "UPDATE repositories SET refreshed=0,state='queued' WHERE root=?1",
+            &[Text(&root.id)],
+        )?;
+        db.exec("UPDATE settings SET value=value+1 WHERE key='policy_generation'")
+    })?;
+    Ok(())
+}
+
+struct GitDir {
+    path: PathBuf,
+    primary: File,
+    common: Option<File>,
+}
+
+fn normalize(path: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+    let mut result = PathBuf::from("/");
+    for component in path.components() {
+        match component {
+            Component::RootDir | Component::CurDir => {}
+            Component::Normal(part) => result.push(part),
+            Component::ParentDir if result.pop() => {}
+            _ => return None,
+        }
+    }
+    Some(result)
+}
+
+fn git_dir(root: &Root, relative: &Path) -> Option<GitDir> {
     let directory = root.open().ok()?;
     if !relative.as_os_str().is_empty()
         && !crate::policy::path_allowed_as(&directory, relative, true).ok()?
@@ -80,7 +169,42 @@ fn git_dir(root: &Root, relative: &Path) -> Option<File> {
         return None;
     }
     let path = relative.join(".git");
-    linux::open_beneath(&directory, &path, true).ok()
+    if let Ok(primary) = linux::open_beneath(&directory, &path, true) {
+        return Some(GitDir {
+            path: root.path.join(path),
+            primary,
+            common: None,
+        });
+    }
+    let grant = root.git_metadata.as_ref()?;
+    let common = grant.open()?;
+    let marker = linux::open_beneath(&directory, &path, false).ok()?;
+    let bytes = linux::read_bounded(&marker, 4096).ok()?;
+    if bytes.len() > 4096 {
+        return None;
+    }
+    let gitdir = bytes.strip_prefix(b"gitdir: ")?;
+    let gitdir = gitdir.strip_suffix(b"\n").unwrap_or(gitdir);
+    let absolute = normalize(&root.path.join(relative).join(linux::path(gitdir)))?;
+    let target = absolute.strip_prefix(&grant.path).ok()?;
+    if !target.starts_with("worktrees") || target.components().count() != 2 {
+        return None;
+    }
+    let primary = linux::open_beneath(&common, target, true).ok()?;
+    let commondir = linux::open_beneath(&primary, Path::new("commondir"), false).ok()?;
+    let common_path = linux::read_bounded(&commondir, 4096).ok()?;
+    if common_path.len() > 4096
+        || normalize(&absolute.join(linux::path(
+            common_path.strip_suffix(b"\n").unwrap_or(&common_path),
+        )))? != grant.path
+    {
+        return None;
+    }
+    Some(GitDir {
+        path: absolute,
+        primary,
+        common: Some(common),
+    })
 }
 
 type Completed = (i64, Root, PathBuf, Option<History>);
@@ -109,8 +233,11 @@ impl Indexer {
                     self.active = None;
                     let current = roots
                         .iter()
-                        .any(|r| r.id == root.id && r.coverage != "revoked")
-                        && git_dir(&root, &relative).is_some();
+                        .find(|r| r.id == root.id && r.coverage != "revoked")
+                        .and_then(|r| git_dir(r, &relative))
+                        .is_some_and(|dir| {
+                            git_dir(&root, &relative).is_some_and(|old| old.path == dir.path)
+                        });
                     if current {
                         persist(db, id, history)?;
                     }
@@ -148,21 +275,21 @@ impl Indexer {
             .spawn(move || {
                 let data = (|| {
                     let program = std::env::current_exe().ok()?;
-                    let absolute = root.path.join(&relative).join(".git");
-                    let scope = linux::fd_path(&directory);
+                    let scope = linux::fd_path(&directory.primary);
+                    let common = directory.common.as_ref().map(linux::fd_path);
                     let stdin = worker::buffer(&[]).ok()?;
                     let bytes = worker::run_scoped(
                         &program,
-                        [OsStr::new("--git-worker"), absolute.as_os_str()],
+                        [OsStr::new("--git-worker"), directory.path.as_os_str()],
                         stdin,
                         OUTPUT_LIMIT,
                         Duration::from_secs(12),
                         || cancelled.load(Ordering::Relaxed),
-                        [Some(&scope), None],
+                        [Some(&scope), common.as_deref()],
                     )
                     .ok()?;
-                    let original = directory.metadata().ok()?;
-                    let current = git_dir(&root, &relative)?.metadata().ok()?;
+                    let original = directory.primary.metadata().ok()?;
+                    let current = git_dir(&root, &relative)?.primary.metadata().ok()?;
                     if linux::Stamp::from(original) != linux::Stamp::from(current) {
                         return None;
                     }

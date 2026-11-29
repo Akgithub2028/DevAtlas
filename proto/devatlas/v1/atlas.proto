@@ -16,12 +16,18 @@ enum Operation {
   CANCEL = 9;
   INSPECT = 10;
   PREVIEW = 11;
+  ENRICHMENT = 12;
+  ROOT_SHELL = 13;
+  ROOT_GIT = 14;
 }
 
 enum QueryMode {
   LEXICAL = 0;
   LITERAL = 1;
   REGEX = 2;
+  SEMANTIC = 3;
+  HYBRID = 4;
+  IMAGE_EXAMPLE = 5;
 }
 
 message Request {
@@ -41,6 +47,7 @@ message Request {
   bool poll = 14;
   uint64 deadline_ms = 15;
   bool notebook_outputs = 16;
+  bool shell_only = 17;
 }
 
 message Hit {
@@ -57,6 +64,7 @@ message Hit {
   uint64 match_end = 11;
   string state = 12;
   repeated Location locations = 13;
+  string evidence = 14;
 }
 
 message Location {
@@ -91,6 +99,7 @@ message RootInfo {
   uint64 last_reconciled = 7;
   bool poll = 8;
   bool notebook_outputs = 9;
+  bool shell_search = 10;
 }
 
 message Response {
@@ -119,4 +128,8 @@ message Response {
   uint64 enrichment_partial = 23;
   uint64 sandbox_abi = 24;
   bytes preview = 25;
+  string enrichment_pause = 26;
+  uint64 vector_count = 27;
+  uint64 vector_failed = 28;
+  string model_status = 29;
 }

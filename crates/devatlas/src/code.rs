@@ -169,41 +169,6 @@ fn declaration_name(mut node: Node<'_>) -> Option<Node<'_>> {
     None
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn supported_grammars_find_definitions_and_imports() {
-        let examples = [
-            ("py", "import context\ndef stable():\n    pass"),
-            ("rs", "use crate::context; fn stable() {}"),
-            ("js", "import x from './context'; function stable() {}"),
-            ("ts", "import x from './context'; interface stable {}"),
-            (
-                "tsx",
-                "import x from './context'; const stable = () => <div />;",
-            ),
-            ("go", "package p\nimport \"context\"\nfunc stable() {}"),
-            ("c", "#include \"context.h\"\nvoid stable(void) {}"),
-            ("cpp", "#include \"context.h\"\nclass stable {};"),
-        ];
-        for (ext, source) in examples {
-            let value = parse(&Path::new("fixture").with_extension(ext), source, &|| false)
-                .unwrap_or_else(|err| panic!("{ext}: {err:?}"));
-            assert!(
-                value
-                    .chunks
-                    .iter()
-                    .any(|(_, anchor)| anchor.symbol == "stable" && anchor.kind == "symbol"),
-                "{ext}: {:?}",
-                value.chunks
-            );
-            assert!(value.chunks.iter().any(|(_, anchor)| anchor.symbol.contains("context") && anchor.kind == "import"), "{ext}: {:?}", value.chunks);
-        }
-    }
-}
-
 /// Resolve imports against the current approved tree so file edits and rule
 /// changes take effect even before another enrichment pass.
 pub(crate) fn dependency(
@@ -293,4 +258,39 @@ fn relative_path(path: &Path) -> Option<std::path::PathBuf> {
         }
     }
     (!relative.as_os_str().is_empty()).then_some(relative)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn supported_grammars_find_definitions_and_imports() {
+        let examples = [
+            ("py", "import context\ndef stable():\n    pass"),
+            ("rs", "use crate::context; fn stable() {}"),
+            ("js", "import x from './context'; function stable() {}"),
+            ("ts", "import x from './context'; interface stable {}"),
+            (
+                "tsx",
+                "import x from './context'; const stable = () => <div />;",
+            ),
+            ("go", "package p\nimport \"context\"\nfunc stable() {}"),
+            ("c", "#include \"context.h\"\nvoid stable(void) {}"),
+            ("cpp", "#include \"context.h\"\nclass stable {};"),
+        ];
+        for (ext, source) in examples {
+            let value = parse(&Path::new("fixture").with_extension(ext), source, &|| false)
+                .unwrap_or_else(|err| panic!("{ext}: {err:?}"));
+            assert!(
+                value
+                    .chunks
+                    .iter()
+                    .any(|(_, anchor)| anchor.symbol == "stable" && anchor.kind == "symbol"),
+                "{ext}: {:?}",
+                value.chunks
+            );
+            assert!(value.chunks.iter().any(|(_, anchor)| anchor.symbol.contains("context") && anchor.kind == "import"), "{ext}: {:?}", value.chunks);
+        }
+    }
 }

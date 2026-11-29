@@ -51,6 +51,7 @@ int64_t atlas_birth(int fd) {
 #include <linux/landlock.h>
 #include <linux/seccomp.h>
 #include <stddef.h>
+#include <signal.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
 
@@ -108,6 +109,11 @@ static int deny_network(void) {
 }
 
 int atlas_restrict_worker(const char *program, const char *scope, const char *assets) {
+    pid_t parent = getppid();
+    if (prctl(PR_SET_PDEATHSIG, SIGKILL) < 0 || parent == 1 || getppid() != parent) {
+        errno = EPIPE;
+        return -1;
+    }
     int abi = atlas_landlock_abi();
     if (abi < 3) {
         errno = ENOSYS;

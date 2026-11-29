@@ -95,6 +95,8 @@ pub struct Root {
     pub birth: i64,
     pub poll: bool,
     pub notebook_outputs: bool,
+    pub shell_search: bool,
+    pub(crate) git_metadata: Option<crate::git::Grant>,
     pub generation: i64,
     pub last_scan: i64,
     pub coverage: String,
@@ -124,6 +126,7 @@ pub struct Storage {
     pub dir: PathBuf,
     pub cache: PathBuf,
     pub limit: u64,
+    pub(crate) enrichment_pause: std::sync::Arc<std::sync::RwLock<&'static str>>,
     pub(crate) write_paused: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub(crate) snapshot: std::sync::Arc<std::sync::RwLock<Option<crate::projection::Snapshot>>>,
 }
@@ -154,7 +157,7 @@ impl Storage {
     pub(crate) fn writer(&self) -> Result<Db> {
         let db = Db::open(&self.dir.join("catalog.sqlite"), true)?;
         let version = db.scalar("PRAGMA user_version", &[])?;
-        if version > 7 {
+        if version > 11 {
             return Err(Error(17));
         }
         db.exec(
@@ -176,7 +179,25 @@ impl Storage {
             }
             if version < 7 {
                 db.exec(crate::git::SCHEMA)?;
-                db.exec("PRAGMA user_version=7")?;
+            }
+            if version < 8 {
+                db.exec(crate::vectors::SCHEMA)?;
+            }
+            if version < 9 {
+                db.exec("ALTER TABLE roots ADD COLUMN shell_search INTEGER NOT NULL DEFAULT 0;
+                    PRAGMA user_version=9")?;
+            }
+            if version < 10 {
+                db.exec("DROP TRIGGER IF EXISTS enrich_new; DROP TRIGGER IF EXISTS enrich_changed")?;
+                db.exec(crate::enrichment::SCHEMA)?;
+                db.exec("PRAGMA user_version=10")?;
+            }
+            if version < 11 {
+                db.exec("ALTER TABLE roots ADD COLUMN git_path BLOB NOT NULL DEFAULT X'';
+                    ALTER TABLE roots ADD COLUMN git_dev INTEGER NOT NULL DEFAULT 0;
+                    ALTER TABLE roots ADD COLUMN git_ino INTEGER NOT NULL DEFAULT 0;
+                    ALTER TABLE roots ADD COLUMN git_birth INTEGER NOT NULL DEFAULT 0;
+                    PRAGMA user_version=11")?;
             }
             Ok(())
         })?;
@@ -212,7 +233,7 @@ pub(crate) fn stamp_by_path(
 pub(crate) fn roots(db: &Db) -> Result<Vec<Root>> {
     let mut stmt = db.prepare(
         "SELECT r.id,r.workspace,r.path,r.dev,r.ino,r.birth,r.poll,r.scan_gen,
-        r.last_scan,r.coverage,r.watched,coalesce(j.state,'queued'),r.notebook_outputs FROM roots r
+        r.last_scan,r.coverage,r.watched,coalesce(j.state,'queued'),r.notebook_outputs,r.shell_search,r.git_path,r.git_dev,r.git_ino,r.git_birth FROM roots r
         LEFT JOIN jobs j ON r.id=j.root ORDER BY r.id LIMIT 64",
     )?;
     let mut out = Vec::new();
@@ -231,6 +252,13 @@ pub(crate) fn roots(db: &Db) -> Result<Vec<Root>> {
             watched: stmt.int(10),
             job: stmt.text(11),
             notebook_outputs: stmt.int(12) != 0,
+            shell_search: stmt.int(13) != 0,
+            git_metadata: (!stmt.blob(14).is_empty()).then(|| crate::git::Grant {
+                path: linux::path(stmt.blob(14)).to_owned(),
+                dev: stmt.int(15),
+                ino: stmt.int(16),
+                birth: stmt.int(17),
+            }),
         });
     }
     Ok(out)

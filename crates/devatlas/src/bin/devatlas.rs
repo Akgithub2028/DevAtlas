@@ -17,16 +17,27 @@ const USAGE: &str = "DevAtlas local search
 
 devatlas doctor [--json]
 devatlas status [--workspace NAME] [--json]
-devatlas roots add [--workspace NAME] [--poll] DIR
+devatlas roots add [--workspace NAME] [--poll] [--notebook-outputs] DIR
 devatlas roots list [--workspace NAME] [--json]
 devatlas roots remove ROOT_ID
+devatlas roots shell ROOT_ID on|off
+devatlas roots git-metadata ROOT_ID DIRECTORY|off
 devatlas scan [--workspace NAME] [--root ID] [--wait]
-devatlas search [--workspace NAME] [--root ID] [--literal|--regex] [--case fold|sensitive]
-                [--limit N] [--cursor TOKEN] [--json] QUERY
-devatlas hit [--workspace NAME] HIT_ID
-devatlas resolve [--workspace NAME] HIT_ID
+devatlas search [--workspace NAME] [--root ID] [--literal|--regex|--semantic|--hybrid]
+                [--case fold|sensitive] [--limit N] [--cursor TOKEN] [--json] QUERY
+devatlas search --image-example FILE [FILTERS]
+devatlas hit HIT_ID
+devatlas resolve HIT_ID
+devatlas preview HIT_ID
+devatlas inspect PATH
 devatlas cancel REQUEST_ID
+devatlas models list
+devatlas models import PACK DIRECTORY
+devatlas models probe PACK TEXT
+devatlas enrichment pause|resume|battery-on|battery-auto
+devatlas open-search [-- QUERY]
 devatlas daemon start|stop|status
+devatlas data delete --yes
 
 Use devatlasd --foreground when running without systemd.";
 
@@ -74,6 +85,32 @@ fn run() -> Result<(), String> {
             .success()
             .then_some(())
             .ok_or("systemd user service command failed".into());
+    }
+    if verb == "data" {
+        if !args.next().is_some_and(|a| a == "delete")
+            || !args.next().is_some_and(|a| a == "--yes")
+            || args.next().is_some()
+        {
+            return Err("usage: devatlas data delete --yes".into());
+        }
+        let locations = Locations::from_env().map_err(|err| err.to_string())?;
+        return locations.delete_local_data().map_err(|err| err.to_string());
+    }
+    if verb == "open-search" {
+        let program = env::var_os("DEVATLAS_DESKTOP")
+            .unwrap_or_else(|| OsString::from("/usr/lib/devatlas/devatlas-desktop"));
+        let input: Vec<_> = args.collect();
+        let mut app = Command::new(program);
+        if input.len() >= 2 && input[0] == "--" {
+            app.arg("--query")
+                .arg(input[1..].join(std::ffi::OsStr::new(" ")));
+        } else if !input.is_empty() {
+            app.args(input);
+        }
+        return app
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("native app unavailable ({})", e.kind()));
     }
     if verb == "models" {
         let locations = Locations::from_env().map_err(|err| err.to_string())?;
@@ -142,6 +179,8 @@ fn run() -> Result<(), String> {
             Some("add") => ipc::ADD_ROOT,
             Some("list") => ipc::LIST_ROOTS,
             Some("remove") => ipc::REMOVE_ROOT,
+            Some("shell") => ipc::ROOT_SHELL,
+            Some("git-metadata") => ipc::ROOT_GIT,
             _ => return Err("expected roots add, list or remove".into()),
         },
         Some("scan") => ipc::SCAN,
@@ -150,6 +189,7 @@ fn run() -> Result<(), String> {
         Some("resolve") => ipc::RESOLVE,
         Some("inspect") => ipc::INSPECT,
         Some("preview") => ipc::PREVIEW,
+        Some("enrichment") => ipc::ENRICHMENT,
         Some("cancel") => ipc::CANCEL,
         _ => return Err("unknown command, use --help".into()),
     };
@@ -182,6 +222,9 @@ fn run() -> Result<(), String> {
                 request.root = next()?
             }
             Some("--poll") if request.op == ipc::ADD_ROOT => request.poll = true,
+            Some("--shell-only") if matches!(request.op, ipc::SEARCH | ipc::HIT | ipc::RESOLVE) => {
+                request.shell_only = true
+            }
             Some("--notebook-outputs") if request.op == ipc::ADD_ROOT => {
                 request.notebook_outputs = true
             }
@@ -195,6 +238,28 @@ fn run() -> Result<(), String> {
                 } else {
                     ipc::REGEX
                 };
+            }
+            Some("--semantic" | "--hybrid") if request.op == ipc::SEARCH => {
+                if request.mode != ipc::LEXICAL {
+                    return Err("choose one search mode".into());
+                }
+                request.mode = if arg == "--semantic" {
+                    ipc::SEMANTIC
+                } else {
+                    ipc::HYBRID
+                };
+            }
+            Some("--image-example") if request.op == ipc::SEARCH => {
+                if request.mode != ipc::LEXICAL {
+                    return Err("choose one search mode".into());
+                }
+                let path = args
+                    .next()
+                    .map(PathBuf::from)
+                    .ok_or("expected an example image file")?;
+                let path = std::path::absolute(path).map_err(|e| e.to_string())?;
+                request.path = path.as_os_str().as_bytes().to_vec();
+                request.mode = ipc::IMAGE_EXAMPLE;
             }
             Some("--case") if request.op == ipc::SEARCH => {
                 request.fold = match next()?.as_str() {
@@ -230,6 +295,24 @@ fn run() -> Result<(), String> {
                 request.workspace = "default".into();
             }
         }
+        ipc::ROOT_GIT => {
+            if positional.len() != 2 {
+                return Err("expected roots git-metadata ROOT_ID DIRECTORY|off".into());
+            }
+            request.root = positional[0].to_str().ok_or("invalid root ID")?.into();
+            if positional[1] != "off" {
+                let path = std::path::absolute(Path::new(&positional[1]))
+                    .map_err(|err| err.to_string())?;
+                request.path = path.as_os_str().as_bytes().to_vec();
+            }
+        }
+        ipc::ROOT_SHELL => {
+            if positional.len() != 2 {
+                return Err("expected roots shell ROOT_ID on|off".into());
+            }
+            request.root = positional[0].to_str().ok_or("invalid root ID")?.into();
+            request.query = positional[1].to_str().ok_or("expected on or off")?.into();
+        }
         ipc::REMOVE_ROOT => {
             request.root = one(&positional)?.to_str().ok_or("invalid root ID")?.into()
         }
@@ -239,6 +322,7 @@ fn run() -> Result<(), String> {
                 .ok_or("invalid identifier")?
                 .into()
         }
+        ipc::ENRICHMENT => request.query = one(&positional)?.to_string_lossy().into_owned(),
         ipc::SEARCH => {
             request.query = positional
                 .iter()
@@ -407,7 +491,7 @@ fn print_response(response: &Response, op: u64, json: bool) {
                 serde_json::json!({
                     "id": r.id, "workspace": r.workspace, "path": String::from_utf8_lossy(&r.path),
                     "path_bytes": linux::hex(&r.path), "coverage": r.coverage, "job": r.job,
-                    "watched": r.watched, "last_reconciled": r.last_reconciled, "poll": r.poll, "notebook_outputs": r.notebook_outputs,
+                    "watched": r.watched, "last_reconciled": r.last_reconciled, "poll": r.poll, "notebook_outputs": r.notebook_outputs, "shell_search": r.shell_search,
                 })
             })
             .collect();
@@ -430,7 +514,7 @@ fn print_response(response: &Response, op: u64, json: bool) {
                     "path": String::from_utf8_lossy(&h.path), "path_bytes": linux::hex(&h.path),
                     "kind": h.kind, "revision": h.revision, "line": h.line, "offset": h.offset,
                     "snippet": h.snippet, "match_start": h.match_start, "match_end": h.match_end,
-                    "state": h.state, "location": location,
+                    "state": h.state, "location": location, "evidence": h.evidence,
                 })
             })
             .collect();
@@ -444,6 +528,9 @@ fn print_response(response: &Response, op: u64, json: bool) {
             "write_paused": response.write_paused,
             "enrichment_pending": response.enrichment_pending, "enrichment_partial": response.enrichment_partial,
             "sandbox_abi": response.sandbox_abi, "preview_png": linux::hex(&response.preview),
+            "enrichment_pause": response.enrichment_pause, "vector_count": response.vector_count,
+            "vector_failed": response.vector_failed,
+            "models": serde_json::from_str::<serde_json::Value>(&response.model_status).unwrap_or_default(),
         });
         println!("{output}");
         return;
@@ -497,6 +584,9 @@ fn print_response(response: &Response, op: u64, json: bool) {
             "{} extraction jobs queued · {} files with partial extraction",
             response.enrichment_pending, response.enrichment_partial
         );
+    }
+    if !response.enrichment_pause.is_empty() {
+        println!("Enrichment paused ({})", response.enrichment_pause);
     }
     if response.partial {
         println!("Coverage is partial. See devatlas status for root state.");

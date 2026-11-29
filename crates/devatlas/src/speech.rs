@@ -98,8 +98,8 @@ fn quiet(wav: &[u8]) -> bool {
     };
     let mut count = 0;
     let mut energy = 0u64;
-    for bytes in data.chunks_exact(2).step_by(16) {
-        let sample = i16::from_le_bytes([bytes[0], bytes[1]]) as i64;
+    for bytes in data.as_chunks::<2>().0.iter().step_by(16) {
+        let sample = i16::from_le_bytes(*bytes) as i64;
         energy += (sample * sample) as u64;
         count += 1;
     }

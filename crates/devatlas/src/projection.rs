@@ -308,6 +308,8 @@ impl Projector {
                     document.add_text(f.literal, body.to_lowercase());
                     if kind == "code" {
                         document.add_text(f.symbols, identifiers(&body));
+                    }
+                    if kind == "code" || kind == "config" {
                         let spans =
                             serde_json::from_str::<Vec<crate::enrichment::Span>>(&doc.text(8))
                                 .unwrap_or_default();

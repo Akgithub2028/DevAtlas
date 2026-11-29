@@ -13,9 +13,9 @@ NoNewPrivileges=yes
 Nice=5
 IOWeight=25
 CPUWeight=30
-MemoryHigh=96M
-MemoryMax=192M
-TasksMax=32
+MemoryHigh=850M
+MemoryMax=1536M
+TasksMax=64
 
 [Install]
 WantedBy=default.target

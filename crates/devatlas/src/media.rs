@@ -147,7 +147,7 @@ pub(crate) fn extract(
         }
     }
     if kind == "video" {
-        match keyframes(input, origin, &mut result) {
+        match keyframes(input, data, origin, &mut result) {
             Ok(()) => {}
             Err(Error::Cancelled) => return Err(Error::Cancelled),
             Err(_) => result.partial = true,
@@ -191,7 +191,12 @@ fn millis(seconds: f64) -> u64 {
     (seconds * 1000.0).round() as u64
 }
 
-fn keyframes(input: &Input<'_>, origin: f64, output: &mut Extraction) -> Result<(), Error> {
+fn keyframes(
+    input: &Input<'_>,
+    data: &std::path::Path,
+    origin: f64,
+    output: &mut Extraction,
+) -> Result<(), Error> {
     let frames = ffprobe(
         input,
         &[
@@ -253,6 +258,7 @@ fn keyframes(input: &Input<'_>, origin: f64, output: &mut Extraction) -> Result<
         extract::ocr(
             input,
             &image,
+            data,
             Anchor {
                 kind: "media".into(),
                 start_ms: millis(stamp),

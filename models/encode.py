@@ -28,57 +28,79 @@ session = ort.InferenceSession(
     str(pack / "onnx" / graph), config, providers=["CPUExecutionProvider"]
 )
 
-if mode == "clip-image":
-    from PIL import Image
 
-    Image.MAX_IMAGE_PIXELS = 4_000_000
-    raw = sys.stdin.buffer.read(8 * 1024 * 1024 + 1)
-    if len(raw) > 8 * 1024 * 1024:
-        raise ValueError("image input exceeds the worker limit")
-    with Image.open(io.BytesIO(raw), formats=("PNG", "JPEG", "WEBP")) as image:
-        if image.width * image.height > 4_000_000:
-            raise ValueError("image exceeds the pixel limit")
-        width = image.width * 224 // min(image.width, image.height)
-        height = image.height * 224 // min(image.width, image.height)
-        resized = image.convert("RGB").resize((width, height), Image.Resampling.BICUBIC)
-        left, top = (width - 224) // 2, (height - 224) // 2
-        pixels = np.asarray(resized.crop((left, top, left + 224, top + 224)), dtype=np.float32) / 255.0
-    params = json.loads((pack / "preprocessor_config.json").read_text())
-    pixels = (pixels - np.array(params["image_mean"], dtype=np.float32)) / np.array(
-        params["image_std"], dtype=np.float32
-    )
-    vector, = session.run(["image_embeds"], {"pixel_values": pixels.transpose(2, 0, 1)[None, :]})
-    truncated = [False]
-else:
+if mode != "clip-image":
     from tokenizers import Tokenizer
 
-    texts = json.loads(sys.stdin.buffer.read(128 * 1024))
-    if not 1 <= len(texts) <= 24 or any(not isinstance(t, str) or len(t) > 3072 for t in texts):
-        raise ValueError("invalid text batch")
     tokenizer = Tokenizer.from_file(str(pack / "tokenizer.json"))
-    max_tokens = 256 if mode == "minilm" else 77
-    truncated = [len(encoding.ids) > max_tokens for encoding in tokenizer.encode_batch(texts)]
-    tokenizer.enable_truncation(max_length=max_tokens)
+    tokenizer.no_truncation()
+    tokenizer.no_padding()
+    tokenizer.enable_truncation(max_length=256 if mode == "minilm" else 77)
     if mode == "minilm":
         tokenizer.enable_padding(pad_id=0, pad_token="[PAD]")
     else:
         tokenizer.enable_padding(length=77, pad_id=49407, pad_token="<|endoftext|>")
-    batch = tokenizer.encode_batch(texts)
-    mask = np.array([e.attention_mask for e in batch], dtype=np.int64)
-    inputs = {
-        "input_ids": np.array([e.ids for e in batch], dtype=np.int64),
-        "attention_mask": mask,
-        "token_type_ids": np.array([e.type_ids for e in batch], dtype=np.int64),
-    }
-    feed = {item.name: inputs[item.name] for item in session.get_inputs()}
-    if mode == "minilm":
-        hidden, = session.run(["last_hidden_state"], feed)
-        vector = (hidden * mask[:, :, None]).sum(axis=1) / mask.sum(axis=1)[:, None]
-    else:
-        vector, = session.run(["text_embeds"], feed)
 
-vector = vector.astype(np.float32)
-norm = np.linalg.norm(vector, axis=1, keepdims=True)
-if not np.isfinite(vector).all() or np.any(norm <= 1e-10):
-    raise ValueError("invalid encoder output")
-print(json.dumps({"vectors": (vector / norm).tolist(), "truncated": truncated}, allow_nan=False))
+def encode(payload):
+    if mode == "clip-image":
+        from PIL import Image
+
+        Image.MAX_IMAGE_PIXELS = 4_000_000
+        raw = payload
+        if len(raw) > 8 * 1024 * 1024:
+            raise ValueError("image input exceeds the worker limit")
+        with Image.open(io.BytesIO(raw), formats=("PNG", "JPEG", "WEBP")) as image:
+            if image.width * image.height > 4_000_000:
+                raise ValueError("image exceeds the pixel limit")
+            width = image.width * 224 // min(image.width, image.height)
+            height = image.height * 224 // min(image.width, image.height)
+            rgb = image.convert("RGB")
+            if max(width, height) > 4096:
+                edge = min(rgb.size)
+                x, y = (rgb.width - edge) // 2, (rgb.height - edge) // 2
+                rgb = rgb.crop((x, y, x + edge, y + edge))
+                width = height = 224
+            resized = rgb.resize((width, height), Image.Resampling.BICUBIC)
+            left, top = (width - 224) // 2, (height - 224) // 2
+            pixels = np.asarray(resized.crop((left, top, left + 224, top + 224)), dtype=np.float32) / 255.0
+        params = json.loads((pack / "preprocessor_config.json").read_text())
+        pixels = (pixels - np.array(params["image_mean"], dtype=np.float32)) / np.array(
+            params["image_std"], dtype=np.float32
+        )
+        vector, = session.run(["image_embeds"], {"pixel_values": pixels.transpose(2, 0, 1)[None, :]})
+        truncated = [False]
+    else:
+        texts = json.loads(payload)
+        if (not isinstance(texts, list) or not 1 <= len(texts) <= 24
+                or any(not isinstance(t, str) or len(t) > 3072 for t in texts)):
+            raise ValueError("invalid text batch")
+        batch = tokenizer.encode_batch(texts)
+        truncated = [bool(e.overflowing) for e in batch]
+        mask = np.array([e.attention_mask for e in batch], dtype=np.int64)
+        inputs = {
+            "input_ids": np.array([e.ids for e in batch], dtype=np.int64),
+            "attention_mask": mask,
+            "token_type_ids": np.array([e.type_ids for e in batch], dtype=np.int64),
+        }
+        feed = {item.name: inputs[item.name] for item in session.get_inputs()}
+        if mode == "minilm":
+            hidden, = session.run(["last_hidden_state"], feed)
+            vector = (hidden * mask[:, :, None]).sum(axis=1) / mask.sum(axis=1)[:, None]
+        else:
+            vector, = session.run(["text_embeds"], feed)
+
+    vector = vector.astype(np.float32)
+    norm = np.linalg.norm(vector, axis=1, keepdims=True)
+    if not np.isfinite(vector).all() or np.any(norm <= 1e-10):
+        raise ValueError("invalid encoder output")
+    return json.dumps({"vectors": (vector / norm).tolist(), "truncated": truncated}, allow_nan=False)
+
+
+if len(sys.argv) > 4 and sys.argv[4] == "resident":
+    while line := sys.stdin.buffer.readline(128 * 1024 + 1):
+        if len(line) > 128 * 1024:
+            raise ValueError("encoder input exceeds the protocol bound")
+        print(encode(line), flush=True)
+else:
+    limit = 8 * 1024 * 1024 if mode == "clip-image" else 128 * 1024
+    print(encode(sys.stdin.buffer.read(limit + 1)), flush=True)

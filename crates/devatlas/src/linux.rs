@@ -149,6 +149,25 @@ pub fn directory_bytes(path: &Path) -> u64 {
         .sum()
 }
 
+pub(crate) fn exchange(left: &Path, right: &Path) -> io::Result<()> {
+    let from = std::ffi::CString::new(left.as_os_str().as_bytes())?;
+    let to = std::ffi::CString::new(right.as_os_str().as_bytes())?;
+    unsafe extern "C" {
+        fn renameat2(
+            oldfd: i32,
+            oldpath: *const std::ffi::c_char,
+            newfd: i32,
+            newpath: *const std::ffi::c_char,
+            flags: u32,
+        ) -> i32;
+    }
+    if unsafe { renameat2(-100, from.as_ptr(), -100, to.as_ptr(), 2) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -170,24 +189,5 @@ mod tests {
             let result = open_beneath(&fs_root, Path::new("tmp"), true);
             assert_eq!(result.unwrap_err().raw_os_error(), Some(18));
         }
-    }
-}
-
-pub(crate) fn exchange(left: &Path, right: &Path) -> io::Result<()> {
-    let from = std::ffi::CString::new(left.as_os_str().as_bytes())?;
-    let to = std::ffi::CString::new(right.as_os_str().as_bytes())?;
-    unsafe extern "C" {
-        fn renameat2(
-            oldfd: i32,
-            oldpath: *const std::ffi::c_char,
-            newfd: i32,
-            newpath: *const std::ffi::c_char,
-            flags: u32,
-        ) -> i32;
-    }
-    if unsafe { renameat2(-100, from.as_ptr(), -100, to.as_ptr(), 2) } == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
     }
 }

@@ -5,11 +5,11 @@ use std::{
     fs::File,
     io::{self, Read, Seek, Write},
     os::{
-        fd::FromRawFd,
+        fd::{AsRawFd, FromRawFd},
         unix::{ffi::OsStrExt, process::CommandExt},
     },
     path::Path,
-    process::{Command, Stdio},
+    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     sync::mpsc,
     thread,
     time::{Duration, Instant},
@@ -22,6 +22,7 @@ unsafe extern "C" {
         scope: *const c_char,
         assets: *const c_char,
     ) -> i32;
+    fn fcntl(fd: i32, command: i32, ...) -> i32;
     fn memfd_create(name: *const c_char, flags: u32) -> i32;
     fn kill(pid: i32, signal: i32) -> i32;
 }
@@ -42,13 +43,17 @@ pub(crate) fn sandbox_abi() -> i32 {
 }
 
 pub(crate) fn buffer(bytes: &[u8]) -> io::Result<File> {
-    let fd = unsafe { memfd_create(c"devatlas-decoder-input".as_ptr(), 1) };
+    let fd = unsafe { memfd_create(c"devatlas-decoder-input".as_ptr(), 3) };
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }
     let mut file = unsafe { File::from_raw_fd(fd) };
     file.write_all(bytes)?;
     file.rewind()?;
+    // F_ADD_SEALS with SEAL, SHRINK, GROW and WRITE.
+    if unsafe { fcntl(fd, 1033, 15i32) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
     Ok(file)
 }
 
@@ -83,46 +88,8 @@ pub(crate) fn run_scoped<'a>(
     if cancelled() {
         return Err(Error::Cancelled);
     }
-    if !executable.is_file() {
-        return Err(Error::Unavailable);
-    }
-    if sandbox_abi() < 3 {
-        return Err(Error::IsolationUnavailable);
-    }
-    let to_cstr =
-        |path: &Path| CString::new(path.as_os_str().as_bytes()).map_err(|_| Error::Unavailable);
-    let executable_c = to_cstr(executable)?;
-    let [scope, assets] = scopes.map(|path| path.map(to_cstr).transpose());
-    let (scope, assets) = (scope?, assets?);
-    let mut command = Command::new(executable);
-    command
-        .args(args)
-        .env_clear()
-        .env("LC_ALL", "C.UTF-8")
-        .env("OMP_THREAD_LIMIT", "2")
-        .env("OMP_NUM_THREADS", "2")
-        .env("OPENBLAS_NUM_THREADS", "1")
-        .current_dir("/")
-        .stdin(input)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .process_group(0);
-    // The C hook uses only syscalls and fixed paths. It runs after the process
-    // group and pipes have been installed and before the decoder is executed.
-    unsafe {
-        command.pre_exec(move || {
-            if atlas_restrict_worker(
-                executable_c.as_ptr(),
-                scope.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
-                assets.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
-            ) == 0
-            {
-                Ok(())
-            } else {
-                Err(io::Error::last_os_error())
-            }
-        });
-    }
+    let mut command = restricted_command(executable, args, scopes)?;
+    command.stdin(input);
     let mut child = command.spawn().map_err(|_| Error::IsolationUnavailable)?;
     let pipe = child.stdout.take().expect("piped decoder output");
     let (send, recv) = mpsc::sync_channel(1);
@@ -178,6 +145,154 @@ pub(crate) fn run_scoped<'a>(
     }
     let _ = reader.join();
     result
+}
+
+fn restricted_command<'a>(
+    executable: &Path,
+    args: impl IntoIterator<Item = &'a std::ffi::OsStr>,
+    scopes: [Option<&Path>; 2],
+) -> Result<Command, Error> {
+    if !executable.is_file() {
+        return Err(Error::Unavailable);
+    }
+    if sandbox_abi() < 3 {
+        return Err(Error::IsolationUnavailable);
+    }
+    let to_cstr =
+        |path: &Path| CString::new(path.as_os_str().as_bytes()).map_err(|_| Error::Unavailable);
+    let executable_c = to_cstr(executable)?;
+    let [scope, assets] = scopes.map(|path| path.map(to_cstr).transpose());
+    let (scope, assets) = (scope?, assets?);
+    let mut command = Command::new(executable);
+    command
+        .args(args)
+        .env_clear()
+        .env("LC_ALL", "C.UTF-8")
+        .env("OMP_THREAD_LIMIT", "2")
+        .env("OMP_NUM_THREADS", "2")
+        .env("OPENBLAS_NUM_THREADS", "1")
+        .current_dir("/")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .process_group(0);
+    if let Some(runtime) = scopes[0].filter(|root| executable == root.join("bin/tesseract")) {
+        // A separately staged OCR runtime can provide its own distro libraries.
+        command.env("LD_LIBRARY_PATH", runtime.join("lib/x86_64-linux-gnu"));
+    }
+    // The C hook uses only syscalls and fixed paths. It runs after the process
+    // group and pipes have been installed and before the decoder is executed.
+    unsafe {
+        command.pre_exec(move || {
+            if atlas_restrict_worker(
+                executable_c.as_ptr(),
+                scope.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+                assets.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+            ) == 0
+            {
+                Ok(())
+            } else {
+                Err(io::Error::last_os_error())
+            }
+        });
+    }
+    Ok(command)
+}
+
+pub(crate) struct Resident {
+    child: Child,
+    input: ChildStdin,
+    output: ChildStdout,
+}
+
+impl Resident {
+    pub fn start<'a>(
+        executable: &Path,
+        args: impl IntoIterator<Item = &'a std::ffi::OsStr>,
+        scopes: [Option<&Path>; 2],
+    ) -> Result<Self, Error> {
+        let mut child = restricted_command(executable, args, scopes)?
+            .stdin(Stdio::piped())
+            .spawn()
+            .map_err(|_| Error::IsolationUnavailable)?;
+        let input = child.stdin.take().expect("piped encoder input");
+        let output = child.stdout.take().expect("piped encoder output");
+        let resident = Self {
+            child,
+            input,
+            output,
+        };
+        for fd in [resident.input.as_raw_fd(), resident.output.as_raw_fd()] {
+            // The parent pipe ends are nonblocking so request deadlines cover both directions.
+            let flags = unsafe { fcntl(fd, 3) };
+            if flags < 0 || unsafe { fcntl(fd, 4, flags | 0o4000) } < 0 {
+                return Err(Error::Decode);
+            }
+        }
+        Ok(resident)
+    }
+
+    pub fn request(
+        &mut self,
+        bytes: &[u8],
+        timeout: Duration,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Vec<u8>, Error> {
+        let deadline = Instant::now() + timeout;
+        let mut line = bytes.to_vec();
+        line.push(b'\n');
+        let mut remaining = line.as_slice();
+        while !remaining.is_empty() {
+            guard(deadline, &cancelled)?;
+            match self.input.write(remaining) {
+                Ok(0) => return Err(Error::Decode),
+                Ok(wrote) => remaining = &remaining[wrote..],
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(2))
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(_) => return Err(Error::Decode),
+            }
+        }
+        let mut result = Vec::new();
+        let mut buffer = [0; 4096];
+        loop {
+            guard(deadline, &cancelled)?;
+            match self.output.read(&mut buffer) {
+                Ok(0) => return Err(Error::Decode),
+                Ok(count) => {
+                    result.extend_from_slice(&buffer[..count]);
+                    if result.len() > 384 * 1024 {
+                        return Err(Error::OutputLimit);
+                    }
+                    if result.ends_with(b"\n") {
+                        return Ok(result);
+                    }
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(2))
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(_) => return Err(Error::Decode),
+            }
+        }
+    }
+}
+
+fn guard(deadline: Instant, cancelled: &impl Fn() -> bool) -> Result<(), Error> {
+    if cancelled() {
+        Err(Error::Cancelled)
+    } else if Instant::now() >= deadline {
+        Err(Error::Deadline)
+    } else {
+        Ok(())
+    }
+}
+
+impl Drop for Resident {
+    fn drop(&mut self) {
+        unsafe { kill(-(self.child.id() as i32), 9) };
+        let _ = self.child.wait();
+    }
 }
 
 #[cfg(test)]

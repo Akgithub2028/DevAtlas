@@ -1,5 +1,6 @@
 pub mod catalog;
 mod code;
+mod config_keys;
 mod enrichment;
 mod extract;
 #[doc(hidden)]
@@ -11,9 +12,11 @@ mod media;
 mod notebook;
 pub mod packs;
 pub mod policy;
+mod power;
 mod projection;
 pub mod search;
 pub mod service;
 mod speech;
 mod sqlite;
+mod vectors;
 mod worker;

@@ -103,6 +103,7 @@ pub fn serve(locations: Locations) -> io::Result<()> {
         limit: config_number("DEVATLAS_INDEX_BYTES", INDEX_BYTES, 16_000_000, INDEX_BYTES)?,
         snapshot: Default::default(),
         write_paused: Default::default(),
+        enrichment_pause: Default::default(),
     };
     let poll = config_number("DEVATLAS_POLL_SECONDS", 300, 1, 3600)?;
     let max_watches = config_number("DEVATLAS_MAX_WATCHES", 65_536, 0, 65_536)? as usize;
@@ -331,7 +332,12 @@ fn dispatch(
         ipc::HIT | ipc::RESOLVE => search::get_hit(storage, request),
         ipc::INSPECT => search::inspect(storage, request),
         ipc::PREVIEW => search::preview(storage, request, &budget),
-        ipc::ADD_ROOT | ipc::REMOVE_ROOT | ipc::SCAN => {
+        ipc::ADD_ROOT
+        | ipc::REMOVE_ROOT
+        | ipc::SCAN
+        | ipc::ENRICHMENT
+        | ipc::ROOT_SHELL
+        | ipc::ROOT_GIT => {
             let (reply, received) = mpsc::sync_channel(1);
             match controls.try_send(Control {
                 request: request.clone(),
@@ -363,6 +369,10 @@ fn dispatch(
 struct Engine {
     enricher: crate::enrichment::Enricher,
     git: crate::git::Indexer,
+    vectors: crate::vectors::Indexer,
+    power: crate::power::State,
+    paused: bool,
+    battery_enabled: bool,
     storage: Storage,
     protected_dirs: Vec<PathBuf>,
     db: Db,
@@ -384,12 +394,24 @@ impl Engine {
     ) -> sqlite::Result<Self> {
         let db = storage.writer()?;
         let projector = Projector::open(&storage)?;
+        let paused = db.scalar(
+            "SELECT coalesce((SELECT value FROM settings WHERE key='enrichment_paused'),0)",
+            &[],
+        )? != 0;
+        let battery_enabled = db.scalar(
+            "SELECT coalesce((SELECT value FROM settings WHERE key='enrichment_on_battery'),0)",
+            &[],
+        )? != 0;
         db.exec("UPDATE jobs SET state='queued' WHERE state!='cancelled'")?;
         Ok(Self {
             enricher: crate::enrichment::Enricher::new(storage.dir.clone()),
             storage,
             protected_dirs,
             git: Default::default(),
+            vectors: Default::default(),
+            power: Default::default(),
+            paused,
+            battery_enabled,
             db,
             projector: Some(projector),
             last_projection: Instant::now(),
@@ -459,6 +481,60 @@ impl Engine {
         let mut response = Response::default();
         let roots = catalog::roots(&self.db)?;
         match request.op {
+            ipc::ENRICHMENT => {
+                if matches!(request.query.as_str(), "battery-on" | "battery-auto") {
+                    self.battery_enabled = request.query == "battery-on";
+                    self.db.run(
+                        "INSERT INTO settings VALUES('enrichment_on_battery',?1)
+                        ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                        &[Int(self.battery_enabled as i64)],
+                    )?;
+                    return Ok(response);
+                }
+                let paused = match request.query.as_str() {
+                    "pause" => true,
+                    "resume" => false,
+                    _ => return Err(Failure("invalid_request", "choose pause or resume")),
+                };
+                self.db.run(
+                    "INSERT INTO settings VALUES('enrichment_paused',?1)
+                    ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    &[Int(paused as i64)],
+                )?;
+                self.paused = paused;
+                if paused {
+                    self.enricher.cancel();
+                    self.vectors.cancel();
+                }
+            }
+            ipc::ROOT_GIT => {
+                let root = roots
+                    .iter()
+                    .find(|r| r.id == request.root && r.coverage != "revoked")
+                    .ok_or(Failure("permission_denied", "root is not approved"))?;
+                crate::git::set_grant(&self.db, root, linux::path(&request.path))?;
+            }
+            ipc::ROOT_SHELL => {
+                let enable = match request.query.as_str() {
+                    "on" => 1,
+                    "off" => 0,
+                    _ => return Err(Failure("invalid_request", "choose on or off")),
+                };
+                if !roots
+                    .iter()
+                    .any(|root| root.id == request.root && root.coverage != "revoked")
+                {
+                    return Err(Failure("permission_denied", "root is not approved"));
+                }
+                self.db.transaction(|| {
+                    self.db.run(
+                        "UPDATE roots SET shell_search=?2 WHERE id=?1",
+                        &[Text(&request.root), Int(enable)],
+                    )?;
+                    self.db
+                        .exec("UPDATE settings SET value=value+1 WHERE key='policy_generation'")
+                })?;
+            }
             ipc::ADD_ROOT => {
                 if request.workspace.is_empty() || request.workspace.chars().any(char::is_control) {
                     return Err(Failure(
@@ -516,6 +592,8 @@ impl Engine {
                     birth: linux::birth(&fd),
                     poll: request.poll,
                     notebook_outputs: request.notebook_outputs,
+                    shell_search: false,
+                    git_metadata: None,
                     generation: 0,
                     last_scan: 0,
                     coverage: "pending".into(),
@@ -574,9 +652,27 @@ impl Engine {
     }
 
     fn step(&mut self) -> sqlite::Result<bool> {
+        crate::inference::prune();
         let roots = catalog::roots(&self.db)?;
         let room = self.storage.room(WRITE_RESERVE);
         self.events(&roots, room)?;
+        let reason = if !room {
+            "quota"
+        } else if self.paused {
+            "user"
+        } else {
+            let condition = self.power.reason();
+            if condition == "battery" && self.battery_enabled {
+                ""
+            } else {
+                condition
+            }
+        };
+        *self.storage.enrichment_pause.write().unwrap() = reason;
+        if !reason.is_empty() {
+            self.enricher.cancel();
+            self.vectors.cancel();
+        }
         if !room {
             self.storage.write_paused.store(true, Ordering::Relaxed);
         }
@@ -606,12 +702,19 @@ impl Engine {
         if let Some(root) = roots.iter().find(|r| r.coverage == "revoked") {
             catalog::purge_revoke(&self.db, &root.id)?;
         }
-        let git = if self.enricher.busy() {
+        let git = if self.enricher.busy() || self.vectors.busy() {
             false
         } else {
             self.git.step(&self.db, &roots)?
         };
-        let enriching = !self.git.busy() && self.enricher.step(&self.db, &roots)?;
+        let enriching = !self.git.busy()
+            && !self.vectors.busy()
+            && self.enricher.step(&self.db, &roots, !reason.is_empty())?;
+        let vectorizing = !self.git.busy()
+            && !self.enricher.busy()
+            && self
+                .vectors
+                .step(&self.storage, &self.db, &roots, !reason.is_empty())?;
         let projecting = self.project()?;
         self.storage.write_paused.store(false, Ordering::Relaxed);
         if self.scanner.is_none() {
@@ -646,7 +749,11 @@ impl Engine {
             }
             return Ok(true);
         }
-        Ok(git || enriching || projecting || roots.iter().any(|r| r.coverage == "revoked"))
+        Ok(git
+            || enriching
+            || vectorizing
+            || projecting
+            || roots.iter().any(|r| r.coverage == "revoked"))
     }
 
     fn project(&mut self) -> sqlite::Result<bool> {
@@ -910,7 +1017,11 @@ impl Scanner {
                     continue;
                 }
             };
-            if entry.file_name() == ".git" && entry.file_type().is_ok_and(|ty| ty.is_dir()) {
+            if entry.file_name() == ".git"
+                && entry
+                    .file_type()
+                    .is_ok_and(|ty| ty.is_dir() || ty.is_file())
+            {
                 crate::git::discover(db, &self.root, &frame.relative, self.generation)?;
             }
             let relative = frame.relative.join(entry.file_name());
@@ -1206,6 +1317,7 @@ mod tests {
             cache: PathBuf::new(),
             limit: 0,
             write_paused: Default::default(),
+            enrichment_pause: Default::default(),
             snapshot: Default::default(),
         };
         let (send, _) = mpsc::sync_channel(1);

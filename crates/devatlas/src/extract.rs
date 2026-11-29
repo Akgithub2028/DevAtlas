@@ -91,6 +91,7 @@ impl Input<'_> {
 pub(crate) fn supported(kind: &str, path: &Path) -> bool {
     match kind {
         "code" => crate::code::supported(path),
+        "config" => crate::config_keys::supported(path),
         "pdf" | "audio" | "video" | "notebook" => true,
         "image" => path.extension().and_then(|s| s.to_str()).is_some_and(|s| {
             matches!(
@@ -110,8 +111,9 @@ pub(crate) fn run(
     data: &Path,
 ) -> Result<Extraction, Error> {
     match kind {
-        "pdf" => pdf(input),
+        "pdf" => pdf(input, data),
         "code" => crate::code::extract(path, input),
+        "config" => crate::config_keys::extract(path, input),
         "notebook" => crate::notebook::extract(input, notebook_outputs),
         "audio" | "video" => crate::media::extract(input, kind, data),
         "image" => {
@@ -154,6 +156,7 @@ pub(crate) fn run(
             ocr(
                 input,
                 &image,
+                data,
                 Anchor {
                     kind: "image".into(),
                     ..Anchor::default()
@@ -166,7 +169,7 @@ pub(crate) fn run(
     }
 }
 
-fn pdf(input: &Input<'_>) -> Result<Extraction, Error> {
+fn pdf(input: &Input<'_>, data: &Path) -> Result<Extraction, Error> {
     let info = input.decode("/usr/bin/pdfinfo", &["-"], None, 32 * 1024)?;
     let info = std::str::from_utf8(&info).map_err(|_| Error::Decode)?;
     let pages: u32 = info
@@ -185,8 +188,10 @@ fn pdf(input: &Input<'_>) -> Result<Extraction, Error> {
         384 * 1024,
     )?;
     let text = std::str::from_utf8(&text).map_err(|_| Error::Decode)?;
-    let mut output = Extraction::default();
-    output.partial = pages > PAGE_LIMIT;
+    let mut output = Extraction {
+        partial: pages > PAGE_LIMIT,
+        ..Extraction::default()
+    };
     let mut scans = 0;
     for (index, content) in text
         .split_terminator('\x0c')
@@ -223,7 +228,7 @@ fn pdf(input: &Input<'_>) -> Result<Extraction, Error> {
                     None,
                     8 * 1024 * 1024,
                 )
-                .and_then(|image| ocr(input, &image, anchor, &mut output));
+                .and_then(|image| ocr(input, &image, data, anchor, &mut output));
             if matches!(result, Err(Error::Cancelled)) {
                 return Err(Error::Cancelled);
             }
@@ -235,18 +240,51 @@ fn pdf(input: &Input<'_>) -> Result<Extraction, Error> {
     Ok(output)
 }
 
+pub(crate) fn ocr_runtime() -> Option<std::path::PathBuf> {
+    let path = std::path::PathBuf::from(std::env::var_os("DEVATLAS_TESSERACT_RUNTIME")?);
+    (path.is_absolute() && path.join("bin/tesseract").is_file()).then_some(path)
+}
+
 pub(crate) fn ocr(
     input: &Input<'_>,
     image: &[u8],
+    data: &Path,
     anchor: Anchor,
     output: &mut Extraction,
 ) -> Result<(), Error> {
     let image = worker::buffer(image).map_err(|_| Error::Decode)?;
-    let tsv = input.decode(
-        "/usr/bin/tesseract",
-        &["stdin", "stdout", "-l", "eng", "--psm", "11", "tsv"],
-        Some(image),
+    let runtime = ocr_runtime();
+    let executable = runtime.as_ref().map_or_else(
+        || Path::new("/usr/bin/tesseract").to_owned(),
+        |path| path.join("bin/tesseract"),
+    );
+    let pack = crate::packs::path(data, "ocr");
+    if runtime.is_some() && pack.is_none() {
+        return Err(Error::Unavailable);
+    }
+    let mut args: Vec<&std::ffi::OsStr> = ["stdin", "stdout", "-l", "eng", "--psm", "11"]
+        .into_iter()
+        .map(std::ffi::OsStr::new)
+        .collect();
+    if let Some(path) = &pack {
+        args.extend([std::ffi::OsStr::new("--tessdata-dir"), path.as_os_str()]);
+    }
+    args.extend(
+        ["-c", "tessedit_create_tsv=1"]
+            .into_iter()
+            .map(std::ffi::OsStr::new),
+    );
+    let tsv = worker::run_scoped(
+        &executable,
+        args,
+        image,
         256 * 1024,
+        input
+            .deadline
+            .saturating_duration_since(Instant::now())
+            .min(Duration::from_secs(8)),
+        input.cancelled,
+        [runtime.as_deref(), pack.as_deref()],
     )?;
     let tsv = std::str::from_utf8(&tsv).map_err(|_| Error::Decode)?;
     let mut previous = None;
@@ -254,11 +292,11 @@ pub(crate) fn ocr(
     let mut bounds = [u32::MAX, u32::MAX, 0, 0];
     let mut score = (0u32, 0u32);
     let emit = |out: &mut Extraction, text: &str, bounds: [u32; 4], score: (u32, u32)| {
-        if score.1 > 0 {
+        if let Some(confidence) = score.0.checked_div(score.1) {
             let mut loc = anchor.clone();
             let [x, y, right, bottom] = bounds;
             loc.bbox = [x, y, right - x, bottom - y];
-            loc.confidence = score.0 / score.1;
+            loc.confidence = confidence;
             out.push(text, loc);
         }
     };
