@@ -2,6 +2,8 @@
 
 DevAtlas searches approved Linux workspaces through a local daemon, CLI, and GTK4/libadwaita desktop app. The daemon indexes filenames, source, PDFs, notebooks, screenshots, timed media, and Git history. Optional CPU packs add semantic retrieval and speech transcription.
 
+**DevAtlas Community 0.4.0** supports offline search, artifact provenance, private captures, storage review, and approved workspace restoration. All Community tools run without an account. Optional SSH search connects only to hosts and roots you enroll. This release provides an Ubuntu 24.04 x86-64 Debian package, an x86-64 AppImage, and a sandboxed Flatpak search frontend for the native daemon. Installation and recovery procedures are below.
+
 ## Build and run
 
 The headless baseline is Ubuntu 24.04 on x86-64 with a Linux kernel supporting openat2. Use the Rust 1.100.1 toolchain pinned in the repository, a C compiler and binutils, libc and Linux UAPI headers, and SQLite 3.43 or later. The locked Cargo dependencies can be fetched once and built offline. [Dependency inventory](packaging/dependencies.md)
@@ -62,7 +64,7 @@ GNOME Overview includes a folder only after you enable it in DevAtlas settings o
 
 On GNOME 46, Overview looks for provider descriptors in the session's `XDG_DATA_DIRS`. For an AppImage registration, include `${XDG_DATA_HOME:-$HOME/.local/share}/devatlas-desktop` in that list when starting GNOME and preserve its existing system directories. This directory contains only the Overview descriptor. The Debian package installs its descriptor in `/usr/share`.
 
-The package builders are `packaging/build-deb.sh`, `packaging/build-appimage.sh`, and `packaging/build-flatpak.sh`. The AppImage builder expects `APPIMAGETOOL` and `APPIMAGE_RUNTIME`. The repository also includes a Flatpak manifest and a manual CI workflow for package builds. Uninstalling the application preserves its local catalog. To delete the catalog, model packs, and settings, stop the daemon and run `devatlas data delete --yes`. Catalog upgrades retain approved roots. Older binaries refuse to open a newer schema.
+The package builders are `packaging/build-deb.sh`, `packaging/build-appimage.sh`, and `packaging/build-flatpak.sh`. The AppImage builder expects `APPIMAGETOOL` and `APPIMAGE_RUNTIME`. Set `DEVATLAS_FLATPAK_OUTPUT` when building a versioned bundle. The Debian and AppImage packages include the locked dependency and license inventory. The Flatpak frontend uses the host bridge for search and forwards native settings to the host app. Uninstalling the application preserves its local catalog. To delete the catalog, model packs, and settings, stop the daemon and run `devatlas data delete --yes`. Catalog upgrades retain approved roots. Older binaries refuse to open a newer schema.
 
 ## Community workspace tools
 
@@ -144,9 +146,9 @@ The initial selection is empty. Snapshot selection includes relative locations a
 
 After pairing devices, use `devatlas backup seal ROOT LOGICAL_ROOT COLLECTION SNAPSHOT --approve DIGEST` to write the approved snapshot as an encrypted envelope. On the receiving device, select its enrolled destination root and pass the envelope on standard input to `devatlas backup recover ROOT LOGICAL_ROOT COLLECTION`. The command verifies the signed version, checks the recovery quota, and returns the imported snapshot ID for `devatlas restore plan SNAPSHOT_ID`. Preview and approve the normal restore plan before applying it. Git restores require the saved commit in the destination clone.
 
-### Developer Pro account
+### Developer Pro account preview
 
-Configure the public OpenID client, service origin, approved OAuth scope, and registered callback port with `devatlas account configure ISSUER CLIENT_ID PORT SERVICE SCOPE`. Use `http://localhost:PORT/oauth/callback` as the registered redirect URI. Native GTK Settings and `devatlas account sign-in` open the system browser. The refresh token is stored in Secret Service.
+Developer Pro hosted services remain in development. For an explicitly configured test service, use `devatlas account configure ISSUER CLIENT_ID PORT SERVICE SCOPE` with `http://localhost:PORT/oauth/callback` as the registered redirect URI. Native GTK Settings and `devatlas account sign-in` open the system browser. Secret Service stores the refresh token.
 
 Use `devatlas account status`, `devatlas account sign-out`, `devatlas account export`, `devatlas account revoke-device DEVICE_ID`, and `devatlas account delete --yes` for account actions. The export, device revocation, and delete commands require a configured control service. Local workspaces and search are available without an account.
 
@@ -180,7 +182,7 @@ In native GTK, enable **Search enrolled SSH hosts** from the all-workspaces view
 - DevAtlas applies protected credential and cache patterns and Git-style rules in `.gitignore` and `.devatlasignore`. It indexes regular files within the approved root's mount. Missing roots retain stale catalog metadata while result activation verifies the source. Use `roots add --poll` for filesystems with unreliable notifications.
 - Filename search covers eligible regular files. DevAtlas indexes at most 192 KiB per readable UTF-8 source, text, log or configuration file. The text payload budget is 72 MB total and 24 MB per root. Status shows root coverage, queued work, disk usage and free space. Revision and stat checks protect excerpts from replaced, deleted or changed files.
 - The index pool has a 2.4 GB cap and 2 GB free-space reserve. `DEVATLAS_INDEX_BYTES` lowers the cap to a minimum of 16 MB. `DEVATLAS_POLL_SECONDS` sets the periodic reconciliation interval and `DEVATLAS_MAX_WATCHES` bounds watch count.
-- Tokio manages bounded Unix socket IPC and dispatches catalog work to bounded blocking workers. One writer keeps the SQLite WAL catalog and its outbox consistent. Tantivy handles BM25 and trigram retrieval, and BLAKE3 identifies extracted bytes. Upgrading the 0.1.0 package retains the SQLite catalog and approved roots, rebuilds the derived index, and rehashes enrolled text as it is revalidated. [Plan and verification status](checklist.md)
+- Tokio manages bounded Unix socket IPC and dispatches catalog work to bounded blocking workers. One writer keeps the SQLite WAL catalog and its outbox consistent. Tantivy handles BM25 and trigram retrieval, and BLAKE3 identifies extracted bytes. Upgrading the 0.1.0 package retains the SQLite catalog and approved roots, rebuilds the derived index, and rehashes enrolled text as it is revalidated.
 
 ## Verify
 
