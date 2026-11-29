@@ -72,6 +72,21 @@ sha256sum --ignore-missing -c DevAtlas-Community-0.4.0-SHA256SUMS
 
 </details>
 
+### Headless container
+
+The Community Docker image provides the CLI and daemon on Linux/amd64. Run it from a project directory readable by UID `10001`. Docker mounts the project read-only and keeps the index in a named volume. [GitHub Packages](https://github.com/Akgithub2028/DevAtlas/pkgs/container/devatlas)
+
+```bash
+docker run -d --name devatlas --network none --cap-drop ALL \
+  --security-opt no-new-privileges \
+  --mount "type=bind,source=$(pwd -P),target=/workspace,readonly" \
+  --mount type=volume,source=devatlas-data,target=/data \
+  ghcr.io/akgithub2028/devatlas:0.4.0
+docker exec devatlas devatlas roots add --workspace demo /workspace
+docker exec devatlas devatlas scan --workspace demo --wait
+docker exec devatlas devatlas search --workspace demo 'name:readme'
+```
+
 ## Quick start
 
 **Desktop.** Launch DevAtlas from your app menu or run `devatlas open-search`. Add a project folder in **Settings → Approved folders**. Search for a filename or a line of text. Press **Ctrl+K** to focus search.
