@@ -31,16 +31,16 @@ CREATE TABLE IF NOT EXISTS enrichments(
 CREATE INDEX IF NOT EXISTS enrichment_queue ON enrichments(state,id);
 CREATE INDEX IF NOT EXISTS enrichment_bodies ON enrichments(id) WHERE body<>'';
 CREATE TRIGGER IF NOT EXISTS enrich_new AFTER INSERT ON files
-WHEN new.kind IN ('pdf','image') BEGIN
+WHEN new.kind IN ('pdf','image','audio','video') BEGIN
     INSERT INTO enrichments(id,rev) VALUES(new.id,new.rev);
 END;
 CREATE TRIGGER IF NOT EXISTS enrich_changed AFTER UPDATE OF rev ON files
 WHEN new.rev<>old.rev BEGIN
     DELETE FROM enrichments WHERE id=new.id;
-    INSERT INTO enrichments(id,rev) SELECT new.id,new.rev WHERE new.kind IN ('pdf','image');
+    INSERT INTO enrichments(id,rev) SELECT new.id,new.rev WHERE new.kind IN ('pdf','image','audio','video');
 END;
 INSERT OR IGNORE INTO enrichments(id,rev)
-    SELECT id,rev FROM files WHERE kind IN ('pdf','image');
+    SELECT id,rev FROM files WHERE kind IN ('pdf','image','audio','video');
 ";
 
 #[derive(serde::Deserialize, serde::Serialize)]
@@ -186,6 +186,11 @@ impl Enricher {
                 ][..],
             ),
             ("image", &["/usr/bin/ffmpeg", "/usr/bin/tesseract"][..]),
+            ("audio", &["/usr/bin/ffprobe", "/usr/bin/ffmpeg"][..]),
+            (
+                "video",
+                &["/usr/bin/ffprobe", "/usr/bin/ffmpeg", "/usr/bin/tesseract"][..],
+            ),
         ]
         .into_iter()
         .map(|(kind, tools)| {

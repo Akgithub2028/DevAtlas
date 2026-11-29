@@ -1,6 +1,7 @@
 """Milestone 2 normal-entry-point fixture and assertions."""
 import argparse
 import os
+import subprocess
 from pathlib import Path
 import tempfile
 
@@ -32,6 +33,17 @@ def text_pdf(path):
     path.write_bytes(data)
 
 
+def captioned_video(root):
+    captions = root.parent / "captions.srt"
+    captions.write_text("1\n00:00:01,250 --> 00:00:02,750\nDevice precision fallback\n")
+    subprocess.run([
+        "/usr/bin/ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin",
+        "-f", "lavfi", "-i", "color=c=navy:s=128x96:r=12:d=3",
+        "-i", str(captions), "-threads", "1", "-c:v", "mpeg4", "-c:s", "srt",
+        str(root / "screen.mkv"),
+    ], check=True)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--bin-dir", default="target/debug")
@@ -42,6 +54,7 @@ def main():
         root = base / "root"
         root.mkdir()
         text_pdf(root / "report.pdf")
+        captioned_video(root)
         (root / "broken.pdf").write_bytes(b"invalid")
         atlas = Atlas(base / "service", args.bin_dir, args.pipes)
         with atlas:
@@ -56,11 +69,14 @@ def main():
             broken = eventually(lambda: atlas.json("search", "name:broken.pdf")["hits"])
             assert broken[0]["state"] == "decode_failed", broken
             assert atlas.json("status")["enrichment_partial"] >= 1
+            caption = eventually(lambda: atlas.json("search", "precision fallback")["hits"])[0]
+            assert caption["location"]["kind"] == "media", caption
+            assert caption["location"]["start_ms"] == 1250 and caption["location"]["end_ms"] == 2750, caption
             os.unlink(root / "report.pdf")
             assert atlas.run("resolve", hit["id"], check=False).returncode
             atlas.json("roots", "remove", root_id)
             assert not atlas.json("search", "Tensor conversion")["hits"]
-    print("M2 PDF extraction, typed page resolution, decoder failure and stale hit verified")
+    print("M2 PDF and captions, typed page and time locators, decoder failure and stale hit verified")
 
 
 if __name__ == "__main__":

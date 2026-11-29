@@ -87,7 +87,7 @@ impl Input<'_> {
 
 pub(crate) fn supported(kind: &str, path: &Path) -> bool {
     match kind {
-        "pdf" => true,
+        "pdf" | "audio" | "video" => true,
         "image" => path.extension().and_then(|s| s.to_str()).is_some_and(|s| {
             matches!(
                 s.to_ascii_lowercase().as_str(),
@@ -101,6 +101,7 @@ pub(crate) fn supported(kind: &str, path: &Path) -> bool {
 pub(crate) fn run(kind: &str, input: &Input<'_>) -> Result<Extraction, Error> {
     match kind {
         "pdf" => pdf(input),
+        "audio" | "video" => crate::media::extract(input, kind),
         "image" => {
             let mut output = Extraction::default();
             let image = input.decode(

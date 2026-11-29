@@ -153,7 +153,7 @@ impl Storage {
     pub(crate) fn writer(&self) -> Result<Db> {
         let db = Db::open(&self.dir.join("catalog.sqlite"), true)?;
         let version = db.scalar("PRAGMA user_version", &[])?;
-        if version > 3 {
+        if version > 4 {
             return Err(Error(17));
         }
         db.exec(
@@ -166,9 +166,10 @@ impl Storage {
                 db.exec("ALTER TABLE revisions ADD COLUMN hash_algorithm TEXT NOT NULL DEFAULT 'sha256';
                          PRAGMA user_version=2")?;
             }
-            if version < 3 {
+            if version < 4 {
+                db.exec("DROP TRIGGER IF EXISTS enrich_new; DROP TRIGGER IF EXISTS enrich_changed")?;
                 db.exec(crate::enrichment::SCHEMA)?;
-                db.exec("PRAGMA user_version=3")?;
+                db.exec("PRAGMA user_version=4")?;
             }
             Ok(())
         })?;

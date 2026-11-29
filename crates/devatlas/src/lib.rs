@@ -3,6 +3,7 @@ mod enrichment;
 mod extract;
 pub mod ipc;
 pub mod linux;
+mod media;
 pub mod policy;
 mod projection;
 pub mod search;
