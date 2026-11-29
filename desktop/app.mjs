@@ -291,7 +291,9 @@ async function showTimeline() {
     const screenshot = new Gtk.Button({label: 'Import screenshot'});
     const screen = new Gtk.Button({label: 'Capture window'});
     const stop = new Gtk.Button({label: 'Stop sharing', visible: false});
+    const pause = new Gtk.Button({label: 'Pause capture', visible: false});
     let sharing = null;
+    let paused = false;
     const history = new Gtk.Button({label: 'Show timeline'});
     const next = new Gtk.Button({label: 'Older events', visible: false});
     let cursor = null;
@@ -391,13 +393,20 @@ async function showTimeline() {
         });
     });
     stop.connect('clicked', () => sharing?.cancel());
+    pause.connect('clicked', () => {
+        paused = !paused;
+        pause.set_label(paused ? 'Resume capture' : 'Pause capture');
+    });
     dialog.connect('closed', () => sharing?.cancel());
     screen.connect('clicked', async () => {
         sharing = new Gio.Cancellable();
         screen.set_sensitive(false);
         stop.set_visible(true);
+        pause.set_visible(true);
+        paused = false;
+        pause.set_label('Pause capture');
         try {
-            const frame = await captureWindow(sharing);
+            const frame = await captureWindow(sharing, () => paused);
             clear();
             const picture = Gtk.Picture.new_for_paintable(Gdk.Texture.new_from_bytes(frame));
             accessible(picture, 'Preview of selected window');
@@ -421,6 +430,7 @@ async function showTimeline() {
         } finally {
             sharing = null;
             stop.set_visible(false);
+            pause.set_visible(false);
             await status().catch(error => toast(error.message));
         }
     });
@@ -443,6 +453,7 @@ async function showTimeline() {
         controls.append(widget);
     const screenControls = new Gtk.Box({spacing: 8});
     screenControls.append(screen);
+    screenControls.append(pause);
     screenControls.append(stop);
     for (const widget of [controls, screenControls, history, rows, next])
         content.append(widget);

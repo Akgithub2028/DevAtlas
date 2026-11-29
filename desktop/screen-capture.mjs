@@ -128,7 +128,18 @@ function appExclusions() {
     }
 }
 
-export async function captureWindow(cancellable) {
+async function waitForResume(cancellable, paused) {
+    while (paused() && !cancellable.is_cancelled()) {
+        await new Promise(resolve => GLib.timeout_add(GLib.PRIORITY_DEFAULT, 50, () => {
+            resolve();
+            return GLib.SOURCE_REMOVE;
+        }));
+    }
+    if (cancellable.is_cancelled())
+        throw new Error('Window sharing stopped');
+}
+
+export async function captureWindow(cancellable, paused = () => false) {
     if (!GLib.getenv('WAYLAND_DISPLAY') || !GLib.file_test(GST, GLib.FileTest.IS_EXECUTABLE))
         throw new Error('Window sharing requires Wayland and GStreamer PipeWire support');
     const exclusions = appExclusions();
@@ -158,7 +169,10 @@ export async function captureWindow(cancellable) {
         const rawSerial = unpack(props['pipewire-serial']);
         const serial = typeof rawSerial === 'number' && Number.isSafeInteger(rawSerial) && rawSerial > 0
             ? String(rawSerial) : null;
-        return await frame(await pipewireFd(bus, session, cancellable), node, serial, cancellable);
+        await waitForResume(cancellable, paused);
+        const captured = await frame(await pipewireFd(bus, session, cancellable), node, serial, cancellable);
+        await waitForResume(cancellable, paused);
+        return captured;
     } finally {
         if (closed)
             bus.signal_unsubscribe(closed);
