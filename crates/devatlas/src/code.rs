@@ -203,3 +203,94 @@ mod tests {
         }
     }
 }
+
+/// Resolve imports against the current approved tree so file edits and rule
+/// changes take effect even before another enrichment pass.
+pub(crate) fn dependency(
+    directory: &std::fs::File,
+    source: &Path,
+    name: &str,
+) -> (&'static str, Option<std::path::PathBuf>) {
+    let ext = source
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default();
+    let parent = source.parent().unwrap_or_else(|| Path::new(""));
+    let mut candidates = Vec::new();
+    match ext {
+        "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" if name.starts_with('.') => {
+            let path = parent.join(name);
+            candidates.push(path.clone());
+            for ext in ["ts", "tsx", "js", "jsx", "mjs", "cjs"] {
+                candidates.push(path.with_extension(ext));
+                candidates.push(path.join(format!("index.{ext}")));
+            }
+        }
+        "py" => {
+            let mut prefix = Path::new("");
+            let dots = name.bytes().take_while(|&b| b == b'.').count();
+            if dots != 0 {
+                prefix = parent;
+                for _ in 1..dots {
+                    let Some(up) = prefix.parent() else {
+                        return ("unresolved", None);
+                    };
+                    prefix = up;
+                }
+            }
+            let module = name[dots..].replace('.', "/");
+            let path = prefix.join(module);
+            candidates.extend([path.with_extension("py"), path.join("__init__.py")]);
+        }
+        "rs" => {
+            let (prefix, name) = if let Some(name) = name.strip_prefix("crate::") {
+                (Path::new("src"), name)
+            } else if let Some(name) = name.strip_prefix("super::") {
+                (parent.parent().unwrap_or_else(|| Path::new("")), name)
+            } else {
+                (parent, name.strip_prefix("self::").unwrap_or(name))
+            };
+            let module = name.split("::").next().unwrap_or_default();
+            let path = prefix.join(module);
+            candidates.extend([path.with_extension("rs"), path.join("mod.rs")]);
+        }
+        "c" | "h" | "cpp" | "cc" | "cxx" | "hpp" | "hh" | "hxx" => {
+            candidates.extend([parent.join(name), Path::new("include").join(name)]);
+        }
+        _ => return ("unresolved", None),
+    }
+    let mut matches = std::collections::BTreeSet::new();
+    for candidate in candidates {
+        let Some(candidate) = relative_path(&candidate) else {
+            continue;
+        };
+        if !matches!(crate::policy::path_allowed(directory, &candidate), Ok(true)) {
+            continue;
+        }
+        if linux::open_beneath(directory, &candidate, false)
+            .and_then(|f| linux::readable(&f))
+            .is_ok()
+        {
+            matches.insert(candidate);
+        }
+    }
+    match matches.len() {
+        0 => ("unresolved", None),
+        1 => ("resolved", matches.pop_first()),
+        _ => ("ambiguous", None),
+    }
+}
+
+fn relative_path(path: &Path) -> Option<std::path::PathBuf> {
+    use std::path::Component;
+    let mut relative = std::path::PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::Normal(name) => relative.push(name),
+            Component::ParentDir if relative.pop() => {}
+            _ => return None,
+        }
+    }
+    (!relative.as_os_str().is_empty()).then_some(relative)
+}

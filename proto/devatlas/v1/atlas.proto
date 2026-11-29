@@ -75,6 +75,8 @@ message Location {
   string oid = 15;
   uint64 end_line = 16;
   uint64 end_column = 17;
+  string dependency_state = 18;
+  bytes dependency_path = 19;
 }
 
 message RootInfo {

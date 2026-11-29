@@ -56,7 +56,8 @@ def main():
         root.mkdir()
         text_pdf(root / "report.pdf")
         captioned_video(root)
-        (root / "kernels.py").write_text("def recover_precision(tensor):\n    return tensor\n")
+        (root / "context.py").write_text("CONTEXT = 1\n")
+        (root / "kernels.py").write_text("import context\ndef recover_precision(tensor):\n    return tensor\n")
         (root / "debug.ipynb").write_text(json.dumps({"nbformat": 4, "cells": [
             {"cell_type": "markdown", "id": "incident-title", "source": ["Observed quartz variance"]},
             {"cell_type": "code", "source": "calibrated_tensor = 12", "outputs": [
@@ -82,8 +83,12 @@ def main():
             assert caption["location"]["kind"] == "media", caption
             assert caption["location"]["start_ms"] == 1250 and caption["location"]["end_ms"] == 2750, caption
             symbol = atlas.json("search", "symbol:recover_precision")["hits"][0]
-            assert symbol["location"]["kind"] == "symbol" and symbol["line"] == 1, symbol
+            assert symbol["location"]["kind"] == "symbol" and symbol["line"] == 2, symbol
             assert atlas.json("resolve", symbol["id"])["hits"][0]["location"]["column"] == 5
+            dependency = atlas.json("search", "import:context")["hits"][0]
+            assert dependency["location"]["dependency_state"] == "resolved", dependency
+            (root / "context.py").unlink()
+            assert atlas.json("resolve", dependency["id"])["hits"][0]["location"]["dependency_state"] == "unresolved"
             cell = atlas.json("search", "quartz variance")["hits"][0]
             assert cell["location"]["cell"] == "incident-title", cell
             legacy = atlas.json("search", "--literal", "calibrated_tensor")["hits"][0]

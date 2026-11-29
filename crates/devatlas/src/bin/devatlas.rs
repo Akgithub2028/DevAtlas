@@ -365,6 +365,9 @@ fn print_response(response: &Response, op: u64, json: bool) {
                 "bbox": [l.x, l.y, l.width, l.height], "confidence": l.confidence,
                 "symbol": l.symbol, "oid": l.oid,
                 "end_line": l.end_line, "end_column": l.end_column,
+                "dependency_state": l.dependency_state,
+                "dependency_path": String::from_utf8_lossy(&l.dependency_path),
+                "dependency_path_bytes": linux::hex(&l.dependency_path),
             }));
                 serde_json::json!({
                     "id": h.id, "root": h.root, "workspace": h.workspace,

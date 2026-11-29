@@ -580,15 +580,10 @@ fn candidate(
                         && f.value.to_lowercase() == span.anchor.symbol.to_lowercase()
                 });
                 if selected && (matched.is_some() || !selectors.is_empty()) {
-                    return Ok(Some(enriched_hit(
-                        stmt,
-                        root,
-                        relative,
-                        chunk,
-                        matched,
-                        index,
-                        span.anchor,
-                    )));
+                    let mut hit =
+                        enriched_hit(stmt, root, relative, chunk, matched, index, span.anchor);
+                    dependency(&mut hit, root, dir, relative);
+                    return Ok(Some(hit));
                 }
             }
         }
@@ -718,8 +713,20 @@ fn enriched_hit(
         oid: anchor.oid,
         end_line: anchor.end_line.into(),
         end_column: anchor.end_column.into(),
+        ..ipc::Location::default()
     });
     hit
+}
+
+fn dependency(hit: &mut Hit, root: &Root, dir: &File, relative: &Path) {
+    use std::os::unix::ffi::OsStrExt;
+    if let Some(location) = hit.locations.first_mut().filter(|l| l.kind == "import") {
+        let (state, path) = crate::code::dependency(dir, relative, &location.symbol);
+        location.dependency_state = state.into();
+        location.dependency_path = path
+            .map(|p| root.path.join(p).as_os_str().as_bytes().to_vec())
+            .unwrap_or_default();
+    }
 }
 
 pub fn get_hit(storage: &Storage, request: &Request) -> Result<Response> {
@@ -798,6 +805,7 @@ pub fn get_hit(storage: &Storage, request: &Request) -> Result<Response> {
     } else {
         to_hit(&stmt, root, relative, &body, found)
     };
+    dependency(&mut hit, root, &dir, relative);
     if request.op == ipc::RESOLVE {
         hit.snippet.clear();
         hit.match_start = 0;
