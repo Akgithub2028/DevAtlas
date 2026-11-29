@@ -74,7 +74,11 @@ fn ffmpeg(
     input.decode("/usr/bin/ffmpeg", &args, None, limit)
 }
 
-pub(crate) fn extract(input: &Input<'_>, kind: &str) -> Result<Extraction, Error> {
+pub(crate) fn extract(
+    input: &Input<'_>,
+    kind: &str,
+    data: &std::path::Path,
+) -> Result<Extraction, Error> {
     let info = ffprobe(
         input,
         &[
@@ -133,8 +137,14 @@ pub(crate) fn extract(input: &Input<'_>, kind: &str) -> Result<Extraction, Error
         false
     };
     if !captioned && probe.streams.iter().any(|s| s.codec_type == "audio") {
-        // The speech pack fills this gap when an ASR runtime is available.
-        result.partial = true;
+        let coverage = duration.map_or(COVERAGE_SECONDS, |s| {
+            (s.ceil() as u64).min(COVERAGE_SECONDS)
+        });
+        match crate::speech::append(data, input, coverage, &mut result) {
+            Ok(()) => {}
+            Err(Error::Cancelled) => return Err(Error::Cancelled),
+            Err(_) => result.partial = true,
+        }
     }
     if kind == "video" {
         match keyframes(input, origin, &mut result) {
@@ -144,6 +154,30 @@ pub(crate) fn extract(input: &Input<'_>, kind: &str) -> Result<Extraction, Error
         }
     }
     Ok(result)
+}
+
+pub(crate) fn audio_window(input: &Input<'_>, offset: u64, length: u64) -> Result<Vec<u8>, Error> {
+    ffmpeg(
+        input,
+        &["-ss", &offset.to_string()],
+        &[
+            "-map",
+            "0:a:0",
+            "-vn",
+            "-sn",
+            "-t",
+            &length.to_string(),
+            "-ar",
+            "16000",
+            "-ac",
+            "1",
+            "-c:a",
+            "pcm_s16le",
+            "-f",
+            "wav",
+        ],
+        1_000_000,
+    )
 }
 
 fn seconds(value: &str) -> Option<f64> {
@@ -263,7 +297,7 @@ fn append_captions(bytes: &[u8], output: &mut Extraction) -> Result<(), Error> {
     Ok(())
 }
 
-fn timestamp(text: &str) -> Option<u64> {
+pub(crate) fn timestamp(text: &str) -> Option<u64> {
     let (h, rest) = text.split_once(':')?;
     let (m, rest) = rest.split_once(':')?;
     let (s, ms) = rest.split_once(',')?;

@@ -107,12 +107,13 @@ pub(crate) fn run(
     input: &Input<'_>,
     notebook_outputs: bool,
     path: &Path,
+    data: &Path,
 ) -> Result<Extraction, Error> {
     match kind {
         "pdf" => pdf(input),
         "code" => crate::code::extract(path, input),
         "notebook" => crate::notebook::extract(input, notebook_outputs),
-        "audio" | "video" => crate::media::extract(input, kind),
+        "audio" | "video" => crate::media::extract(input, kind, data),
         "image" => {
             let mut output = Extraction::default();
             let image = input.decode(

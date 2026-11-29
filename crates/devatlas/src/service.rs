@@ -386,9 +386,9 @@ impl Engine {
         let projector = Projector::open(&storage)?;
         db.exec("UPDATE jobs SET state='queued' WHERE state!='cancelled'")?;
         Ok(Self {
+            enricher: crate::enrichment::Enricher::new(storage.dir.clone()),
             storage,
             protected_dirs,
-            enricher: crate::enrichment::Enricher::new(),
             git: Default::default(),
             db,
             projector: Some(projector),

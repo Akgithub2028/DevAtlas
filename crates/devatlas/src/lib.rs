@@ -14,5 +14,6 @@ pub mod policy;
 mod projection;
 pub mod search;
 pub mod service;
+mod speech;
 mod sqlite;
 mod worker;

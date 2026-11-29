@@ -70,7 +70,7 @@ impl Job {
         (Stamp::from(file.metadata().ok()?) == self.stamp).then_some(file)
     }
 
-    fn extract(&self, cancelled: &AtomicBool) -> std::result::Result<Extraction, Error> {
+    fn extract(&self, cancelled: &AtomicBool, data: &std::path::Path) -> std::result::Result<Extraction, Error> {
         if self.stamp.size < 0 || self.stamp.size > 256 * 1024 * 1024 {
             return Err(Error::OutputLimit);
         }
@@ -88,6 +88,7 @@ impl Job {
             &input,
             self.root.notebook_outputs,
             &self.relative,
+            data,
         );
         if self.open().is_none() {
             return Err(Error::Cancelled);
@@ -101,14 +102,16 @@ type InFlight = (mpsc::Receiver<Completed>, Arc<AtomicBool>, String);
 
 pub(crate) struct Enricher {
     active: Option<InFlight>,
+    data: PathBuf,
     checked: Option<Instant>,
     fingerprints: Vec<(&'static str, i64)>,
 }
 
 impl Enricher {
-    pub fn new() -> Self {
+    pub fn new(data: PathBuf) -> Self {
         Self {
             active: None,
+            data,
             checked: None,
             fingerprints: Vec::new(),
         }
@@ -172,10 +175,11 @@ impl Enricher {
         let cancelled = Arc::new(AtomicBool::new(false));
         let token = cancelled.clone();
         let root = root.id.clone();
+        let data = self.data.clone();
         thread::Builder::new()
             .name("atlas-extractor".into())
             .spawn(move || {
-                let result = job.extract(&token);
+                let result = job.extract(&token, &data);
                 let _ = send.send((job, result));
             })
             .map_err(|_| crate::sqlite::Error(10))?;
@@ -206,6 +210,12 @@ impl Enricher {
         .into_iter()
         .map(|(kind, tools)| {
             let mut fingerprint = format!("extract-1:{}", crate::worker::sandbox_abi());
+            if matches!(kind, "audio" | "video") {
+                use std::fmt::Write;
+                let stamp = crate::packs::fingerprint(&self.data, "whisper");
+                let runtime = crate::speech::executable().and_then(|p| std::fs::metadata(p).ok()).map(Stamp::from);
+                let _ = write!(fingerprint, ":{stamp:?}:{runtime:?}");
+            }
             use std::fmt::Write;
             for tool in tools {
                 let stamp = std::fs::metadata(tool).ok().map(Stamp::from);
