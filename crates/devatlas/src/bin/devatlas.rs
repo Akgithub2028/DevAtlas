@@ -50,6 +50,7 @@ devatlas capture pause|resume|stop RUN_ID | import-screenshot ROOT_ID IMAGE
 devatlas vault unlock|lock|status|search ROOT_ID QUERY|purge ROOT_ID --yes
 devatlas workspace capture|list|inspect|export|import|rename|duplicate ...
 devatlas restore plan SNAPSHOT [--fresh DIR] | inspect PLAN | apply|rollback PLAN --approve HASH
+devatlas mcp serve --grant ID | grant create ROOT MINUTES EXCERPT_BYTES [--lineage] | grant list ROOT | grant revoke ID
 
 Use devatlasd --foreground when running without systemd.";
 
@@ -84,7 +85,7 @@ fn run() -> Result<(), String> {
     }
     if let Some(
         command @ ("run" | "runs" | "artifact" | "lineage" | "timeline" | "vault" | "capture"
-        | "workspace" | "restore"),
+        | "workspace" | "restore" | "mcp"),
     ) = verb.to_str()
     {
         if let Some(status) =

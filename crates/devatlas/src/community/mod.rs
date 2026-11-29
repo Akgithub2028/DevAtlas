@@ -1,6 +1,7 @@
 mod artifacts;
 mod capture;
 mod lineage;
+mod mcp;
 mod repository;
 mod restore;
 mod runs;
@@ -26,6 +27,7 @@ pub fn command(verb: &str, args: Vec<OsString>) -> io::Result<Option<i32>> {
         "vault" => vault::command(&locations, args).map(|()| None),
         "workspace" => workspace::command(&locations, args).map(|()| None),
         "restore" => restore::command(&locations, args).map(|()| None),
+        "mcp" => mcp::command(&locations, args).map(|()| None),
         _ => Err(io::ErrorKind::InvalidInput.into()),
     }
 }
