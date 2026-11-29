@@ -64,6 +64,74 @@ On GNOME 46, Overview looks for provider descriptors in the session's `XDG_DATA_
 
 The package builders are `packaging/build-deb.sh`, `packaging/build-appimage.sh`, and `packaging/build-flatpak.sh`. The AppImage builder expects `APPIMAGETOOL` and `APPIMAGE_RUNTIME`. The repository also includes a Flatpak manifest and a manual CI workflow for package builds. Uninstalling the application preserves its local catalog. To delete the catalog, model packs, and settings, stop the daemon and run `devatlas data delete --yes`. Catalog upgrades retain approved roots. Older binaries refuse to open a newer schema.
 
+## Community workspace tools
+
+Record a run in an enrolled root with project-relative input and output paths. DevAtlas preserves the program's terminal I/O unless capture is explicitly enabled. Capture relays stdout and stderr through pipes, so some programs may display output differently. Command arguments and environment values stay out of run records. A recorded file version is identified by a BLAKE3 digest and filesystem revision.
+
+```bash
+devatlas run --root ROOT_ID --input config.toml --output result.txt -- ./build-result
+devatlas runs ROOT_ID
+devatlas lineage ROOT_ID result.txt
+devatlas lineage export ROOT_ID result.txt > evidence.json
+devatlas lineage import ROOT_ID < evidence.json
+```
+
+Cooperating commands can opt in with `--artifacts on` and call `devatlas artifact register output result.txt` once the output is complete. The shipped Python helper supports `--artifacts notebook` with a saved notebook digest, cell ID and a fresh execution ID. "What produced this?" opens the same evidence from a GTK result or Nautilus. Generic before-and-after changes appear as candidates. A matching cooperative registration appears as an observation.
+
+### Private timeline and capture
+
+Use the workspace timeline in the native app or `devatlas timeline ROOT_ID`. The timeline combines indexed file changes, Git history, runs and workspace records. Terminal capture is opt-in through `devatlas run --root ROOT_ID --capture terminal -- PROGRAM`. Output may contain input echoed by the program. Capture filters credential-bearing lines, protected paths and terminal control sequences. Use `devatlas capture pause RUN_ID`, `resume` or `stop` to control a live recording.
+
+The vault uses SQLCipher 4 with FTS5 and a key in the desktop's Secret Service. Ubuntu's stock SQLCipher build may lack FTS5. To bundle the helper in the Debian package, download the [pinned SQLCipher source archive](https://codeload.github.com/sqlcipher/sqlcipher/tar.gz/refs/tags/v4.5.6), install the OpenSSL development headers and Tcl, and run `packaging/build-vault.sh /path/to/sqlcipher-4.5.6.tar.gz` before building the package. The helper build verifies the archive digest. Use `libsecret-tools` with a running Secret Service. Vault access is explicit and automatically prunes payloads older than seven days.
+
+```bash
+devatlas vault unlock
+devatlas capture import-screenshot ROOT_ID /absolute/path/to/screenshot.png
+devatlas vault search ROOT_ID 'CUDA OUT OF MEMORY'
+devatlas vault hit ROOT_ID CAPTURE_ID
+devatlas vault lock
+devatlas vault purge ROOT_ID --yes
+```
+
+On Wayland, **Capture window** requests one user-selected window and lets you review one frame before saving it. This requires the XDG ScreenCast portal, GStreamer and PipeWire. Enter excluded application IDs, one per line, in `$XDG_CONFIG_HOME/devatlas/screen-excluded-apps` or the corresponding default config directory. If the portal cannot verify the application's identity against a configured exclusion, explicit screenshot import remains available. [ScreenCast portal contract](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.ScreenCast.html)
+
+### Workspace reconstruction and storage
+
+```bash
+devatlas workspace capture ROOT_ID 'Incident workspace'
+devatlas workspace attach-editor SNAPSHOT_ID < editor-layout.json
+devatlas workspace attach-tmux SNAPSHOT_ID SESSION_NAME
+devatlas workspace attach-compose SNAPSHOT_ID compose.json PROJECT SERVICE
+devatlas restore plan SNAPSHOT_ID --fresh recovery [--editor] [--tmux] [--compose]
+devatlas restore apply PLAN_ID --approve PLAN_HASH
+devatlas restore apply PLAN_ID --approve PLAN_HASH --approve-services
+devatlas restore services-ready PLAN_ID
+```
+
+Each attach command returns a new snapshot ID. The VS Code bridge in `adapters/vscode` exports supported tabs, groups and available selections and reopens them in an already trusted, single-folder workspace. The restore launcher can also open selected files and their cursors in a fresh editor window. Restored tmux sessions run fresh Bash panes. Use the plan ID's first 16 characters in `tmux -S "$XDG_RUNTIME_DIR/devatlas/tmux-PREFIX" attach -t devatlas`. Compose accepts bounded JSON files with local images, service names, profiles and dependency lists. Review the resolved image IDs and dependency closure before approving services. Services start in an isolated network mode using the approved local images.
+
+The native Storage Review dialog shows exact groups and candidates. Use `devatlas storage plan ROOT_ID keeper.txt duplicate.txt` to review a specific move. Apply and restore use the reviewed plan hash. Files move into recoverable same-filesystem Trash and still use disk space until Trash is emptied.
+
+### Read-only MCP
+
+Create a grant with an enrolled root ID, expiry in minutes and maximum excerpt bytes. Add `--lineage` to allow bounded provenance metadata. Revoke the grant with `devatlas mcp grant revoke GRANT_ID`.
+
+```bash
+devatlas mcp grant create ROOT_ID 60 1024 --lineage
+claude mcp add --scope local --transport stdio devatlas -- /usr/bin/devatlas mcp serve --grant GRANT_ID
+```
+
+For Codex, add the following entry to your configuration. Forward any custom XDG paths used by the daemon. Each client retains the operating-system permissions of any separately configured shell.
+
+```toml
+[mcp_servers.devatlas]
+command = "/usr/bin/devatlas"
+args = ["mcp", "serve", "--grant", "GRANT_ID"]
+env_vars = ["XDG_RUNTIME_DIR", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"]
+```
+
+The stdio endpoint exposes scoped search, hit lookup, symbol listing and optional lineage metadata under MCP 2025-11-25. [MCP stdio contract](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) · [Codex MCP setup](https://developers.openai.com/codex/mcp) · [Claude Code MCP setup](https://code.claude.com/docs/en/mcp)
+
 ## Scope and operating limits
 
 - Root selection rejects symlinked paths, overlapping grants and protected directories. Use `roots remove ROOT_ID` to revoke access immediately and queue index cleanup.

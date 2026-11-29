@@ -25,7 +25,7 @@ Architecture: $arch
 Maintainer: DevAtlas contributors <devatlas@localhost>
 Depends: libc6 (>= 2.38), libsqlite3-0 (>= 3.43), libgcc-s1, libstdc++6$vault_deps
 Recommends: gjs, gir1.2-gtk-4.0 (>= 4.14), gir1.2-adw-1 (>= 1.5), poppler-utils, ffmpeg, tesseract-ocr, tesseract-ocr-eng
-Suggests: python3-nautilus, xdg-desktop-portal, evince, libgtk-4-media-gstreamer, libsecret-tools, tmux
+Suggests: python3-nautilus, xdg-desktop-portal, evince, libgtk-4-media-gstreamer, libsecret-tools, tmux, gstreamer1.0-tools, gstreamer1.0-pipewire, gstreamer1.0-plugins-good
 Section: utils
 Priority: optional
 Description: Local multimodal developer workspace search
