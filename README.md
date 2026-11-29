@@ -142,6 +142,12 @@ devatlas backup preview ROOT_ID LOGICAL_ROOT_ID --snapshot SNAPSHOT_ID --file sr
 
 The initial selection is empty. Snapshot selection includes relative locations and workspace metadata. File contents enter a selection only through `--file` or the file chooser. The preview runs locally and returns a digest that changes if a selected version changes.
 
+### Developer Pro account
+
+Configure the public OpenID client, service origin, approved OAuth scope, and registered callback port with `devatlas account configure ISSUER CLIENT_ID PORT SERVICE SCOPE`. Use `http://localhost:PORT/oauth/callback` as the registered redirect URI. Native GTK Settings and `devatlas account sign-in` open the system browser. The refresh token is stored in Secret Service.
+
+Use `devatlas account status`, `devatlas account sign-out`, `devatlas account export`, `devatlas account revoke-device DEVICE_ID`, and `devatlas account delete --yes` for account actions. The export, device revocation, and delete commands require a configured control service. Local workspaces and search are available without an account.
+
 ## SSH host enrollment
 
 On the Linux host, run the normal per-user `devatlasd` service, add and index the folder, then run `devatlas-remote share ROOT_ID` under the same user. The SSH session needs the same private `XDG_RUNTIME_DIR` and DevAtlas data directories as the daemon. For a background service use the user service's runtime directory, typically `/run/user/UID`. To enforce a smaller index quota on the host, set `DEVATLAS_INDEX_BYTES` in the daemon's service environment.

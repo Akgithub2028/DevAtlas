@@ -807,6 +807,32 @@ async function showSettings() {
     backupPreview.connect('activated', () => showBackupPreview().catch(error => toast(error.message)));
     backup.add(backupPreview);
     page.add(backup);
+    const account = new Adw.PreferencesGroup({title: 'Developer Pro account'});
+    const session = new Adw.ActionRow({title: 'Account sign-in', use_markup: false});
+    const sessionAction = new Gtk.Button({label: 'Sign in', valign: Gtk.Align.CENTER, sensitive: false});
+    let signedIn = false;
+    const updateSession = async () => {
+        const state = await request(['account', 'status']);
+        signedIn = state.signed_in;
+        session.set_subtitle(state.configured ? (signedIn ? 'Signed in' : 'Signed out') :
+            'Configure the account provider with devatlas account configure.');
+        sessionAction.set_label(signedIn ? 'Sign out' : 'Sign in');
+        sessionAction.set_sensitive(state.configured);
+    };
+    sessionAction.connect('clicked', async () => {
+        sessionAction.set_sensitive(false);
+        try {
+            await request(['account', signedIn ? 'sign-out' : 'sign-in']);
+            await updateSession();
+        } catch (error) {
+            toast(error.message);
+            sessionAction.set_sensitive(true);
+        }
+    });
+    session.add_suffix(sessionAction);
+    account.add(session);
+    page.add(account);
+    updateSession().catch(error => session.set_subtitle(error.message));
     const hosts = new Adw.PreferencesGroup({title: 'Enrolled SSH hosts'});
     try {
         const enrolled = await request(['remote', 'list']);

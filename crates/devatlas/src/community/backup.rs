@@ -34,14 +34,15 @@ fn selection(
     if !store::id(logical_root) {
         return Err(store::error("a 32-character logical root ID is required"));
     }
-    if !filters.len().is_multiple_of(2) || filters.len() / 2 > MAX_ITEMS {
+    let (filters, incomplete) = filters.as_chunks::<2>();
+    if !incomplete.is_empty() || filters.len() > MAX_ITEMS {
         return Err(store::error(
             "select up to 32 individual snapshots or files",
         ));
     }
     let mut snapshots = BTreeSet::new();
     let mut files = BTreeSet::new();
-    for pair in filters.chunks_exact(2) {
+    for pair in filters {
         match pair {
             ["--snapshot", id] if store::id(id) => {
                 snapshots.insert(*id);

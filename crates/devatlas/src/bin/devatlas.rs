@@ -51,6 +51,8 @@ devatlas vault unlock|lock|status|search ROOT_ID QUERY|hit ROOT_ID ID|purge ROOT
 devatlas workspace capture|list|inspect|export|import|rename|duplicate ...
 devatlas workspace attach-editor|attach-tmux|attach-compose ...
 devatlas backup preview ROOT LOGICAL_ROOT [--snapshot ID] [--file RELATIVE_PATH] ...
+devatlas account configure ISSUER CLIENT_ID PORT SERVICE SCOPE
+devatlas account status|sign-in|sign-out|export|delete --yes|revoke-device ID
 devatlas restore plan SNAPSHOT [--fresh DIR] [--editor] [--tmux] [--compose]
 devatlas restore inspect|services-ready PLAN
 devatlas restore apply|rollback PLAN --approve HASH [--approve-services]
@@ -94,7 +96,7 @@ fn run() -> Result<(), String> {
     }
     if let Some(
         command @ ("run" | "runs" | "artifact" | "lineage" | "timeline" | "vault" | "capture"
-        | "workspace" | "backup" | "restore" | "mcp" | "storage"),
+        | "workspace" | "backup" | "account" | "restore" | "mcp" | "storage"),
     ) = verb.to_str()
     {
         if let Some(status) =

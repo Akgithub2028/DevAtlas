@@ -6,7 +6,7 @@ use std::{ffi::OsString, fs, io, path::PathBuf, process::Command};
 const SQLCIPHER: &str = "/usr/bin/sqlcipher";
 const SECRET_TOOL: &str = "/usr/bin/secret-tool";
 
-fn secret_tool() -> PathBuf {
+pub(super) fn secret_tool() -> PathBuf {
     if let Ok(executable) = std::env::current_exe() {
         if let Some(bin) = executable.parent() {
             let adjacent = bin.join("secret-tool");
