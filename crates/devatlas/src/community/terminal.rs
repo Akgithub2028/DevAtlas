@@ -33,8 +33,8 @@ impl Layout {
         if !safe_fragment(session) {
             return Err(store::error("invalid tmux session name"));
         }
-        let mut command = Command::new(TMUX);
-        let target = format!("={session}");
+        let mut command = Command::new(tools::program(TMUX));
+        let target = format!("={session}:");
         let output = tools::bounded(
             command.args([
                 "list-panes",
@@ -125,7 +125,7 @@ impl Layout {
     }
 
     pub fn preflight(&self, root: &Root, checkout: &Checkout) -> io::Result<()> {
-        if !Path::new(TMUX).is_file() {
+        if !tools::program(TMUX).is_file() {
             return Err(store::error("tmux is unavailable"));
         }
         self.validate(&root.open()?)?;
@@ -154,7 +154,7 @@ impl Layout {
             return Err(store::error("tmux restore socket already exists"));
         }
         let run = |args: &[&str], cwd: Option<&Path>| -> io::Result<()> {
-            let mut command = Command::new(TMUX);
+            let mut command = Command::new(tools::program(TMUX));
             let term = std::env::var("TERM")
                 .ok()
                 .filter(|term| safe_fragment(term))
