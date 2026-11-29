@@ -17,7 +17,7 @@ const application = new Adw.Application({
     application_id: flatpak ? `${APP}.Sandbox` : APP,
     flags: Gio.ApplicationFlags.HANDLES_COMMAND_LINE,
 });
-let window, overlay, query, mode, kind, scope, list, summary, workload, stack, settings;
+let window, overlay, query, mode, kind, scope, list, summary, workload, stack, settings, remoteSearch, nextResults;
 let roots = [];
 let selectedRoot = '';
 let timer = 0;
@@ -26,6 +26,8 @@ let requestId = null;
 let portalBinding = 0;
 let daemonReady = Promise.resolve();
 let sequence = 0;
+let searchCursor = '';
+let resultCount = 0;
 
 function accessible(widget, name) {
     widget.update_property([Gtk.AccessibleProperty.LABEL], [name]);
@@ -77,7 +79,7 @@ function resultTitle(hit) {
 function resultRow(hit) {
     const row = new Adw.ActionRow({
         title: resultTitle(hit),
-        subtitle: [hit.workspace, hit.kind, locationText(hit),
+        subtitle: [hit.host || hit.workspace, hit.kind, locationText(hit),
             hit.evidence === 'visual_similarity' ? 'Visual match' :
             hit.evidence === 'text_similarity' ? 'Semantic match' : ''].filter(Boolean).join(' · '),
         title_lines: 1,
@@ -86,7 +88,7 @@ function resultRow(hit) {
         activatable: true,
     });
     row.add_suffix(new Gtk.Image({icon_name: 'go-next-symbolic'}));
-    row.connect('activated', () => preview(hit.id));
+    row.connect('activated', () => preview(hit.id, hit.host));
     return row;
 }
 
@@ -97,6 +99,8 @@ function clearList(widget) {
 }
 
 function queueSearch() {
+    searchCursor = '';
+    nextResults?.set_visible(false);
     if (timer)
         GLib.source_remove(timer);
     timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 170, () => {
@@ -106,7 +110,7 @@ function queueSearch() {
     });
 }
 
-async function search() {
+async function search(continuation = '') {
     const revision = ++sequence;
     if (inflight) {
         inflight.cancel();
@@ -130,17 +134,27 @@ async function search() {
     const args = ['search', '--request-id', requestId, '--limit', '40', '--deadline-ms',
         mode.get_selected() === 1 || mode.get_selected() === 2 ? '12000' : '2500'];
     args.push(...flags[mode.get_selected()]);
+    const federated = !flatpak && !selectedRoot && remoteSearch.get_active();
+    if (federated) {
+        args[args.indexOf('--deadline-ms') + 1] = '6000';
+        args[args.indexOf('--limit') + 1] = '12';
+        args.push('--remote');
+        if (continuation)
+            args.push('--cursor', continuation);
+    }
     if (selectedRoot)
         args.push('--root', selectedRoot);
     const filter = kind.get_selected() ? `kind:${kinds[kind.get_selected()].toLowerCase()}` : '';
     args.push('--', `${filter} ${text}`.trim());
     summary.set_label('Searching…');
+    nextResults.set_visible(false);
     try {
-        await daemonReady;
+        if (!federated)
+            await daemonReady;
         const output = await request(args, cancellable);
         if (revision !== sequence)
             return;
-        showResults(output);
+        showResults(output, federated, Boolean(continuation));
     } catch (error) {
         if (!cancellable.is_cancelled() && revision === sequence) {
             clearList(list);
@@ -155,11 +169,21 @@ async function search() {
     }
 }
 
-function showResults(output) {
-    clearList(list);
-    for (const hit of output.hits)
+function showResults(output, federated = false, append = false) {
+    if (!append) {
+        clearList(list);
+        resultCount = 0;
+    }
+    for (const hit of output.hits) {
         list.append(resultRow(hit));
-    summary.set_label(`${output.hits.length} results${output.partial ? ' · Index coverage is partial' : ''}`);
+        resultCount++;
+    }
+    const details = output.coverage?.filter(item => item.state !== 'searched')
+        .map(item => `${item.host} · ${item.error || 'Partial coverage'}`) || [];
+    summary.set_label([`${resultCount} results`, ...details,
+        output.partial && !details.length ? 'Index coverage is partial' : ''].filter(Boolean).join('\n'));
+    searchCursor = federated ? output.cursor : '';
+    nextResults.set_visible(Boolean(searchCursor));
     stack.set_visible_child_name('results');
 }
 
@@ -191,8 +215,13 @@ function selectScope(id) {
     scope.set_selected(roots.findIndex(r => r.id === id) + 1);
 }
 
-async function preview(id) {
+async function preview(id, host = null) {
     try {
+        if (host) {
+            const result = await request(['hit', id]);
+            showPreview(result.hits[0], '');
+            return;
+        }
         await daemonReady;
         if (flatpak) {
             await hostCall('Activate', new GLib.Variant('(s)', [id]), '()');
@@ -505,7 +534,8 @@ function showPreview(hit, png) {
         orientation: Gtk.Orientation.VERTICAL, spacing: 14,
         margin_top: 20, margin_bottom: 24, margin_start: 24, margin_end: 24,
     });
-    const path = label(hit.path, {wrap: true, wrap_mode: Pango.WrapMode.WORD_CHAR, selectable: true});
+    const path = label(hit.host ? `${hit.host}:${hit.path}` : hit.path,
+        {wrap: true, wrap_mode: Pango.WrapMode.WORD_CHAR, selectable: true});
     path.add_css_class('dim-label');
     content.append(path);
     if (locationText(hit))
@@ -526,7 +556,7 @@ function showPreview(hit, png) {
             body.add_css_class('monospace');
         content.append(body);
     }
-    if (hit.kind !== 'git') {
+    if (hit.kind !== 'git' && !hit.host) {
         const actions = new Gtk.Box({spacing: 8});
         const open = new Gtk.Button({label: 'Open original'});
         open.add_css_class('suggested-action');
@@ -698,6 +728,45 @@ async function showSettings() {
     });
     shortcuts.add(shortcut);
     page.add(workspaces);
+    const hosts = new Adw.PreferencesGroup({title: 'Enrolled SSH hosts'});
+    try {
+        const enrolled = await request(['remote', 'list']);
+        for (const host of enrolled) {
+            const row = new Adw.ActionRow({title: host.alias,
+                subtitle: `Root ${host.root}\n${host.fingerprint}`, use_markup: false});
+            const status = new Gtk.Button({label: 'Check connection', valign: Gtk.Align.CENTER});
+            status.connect('clicked', async () => {
+                status.set_sensitive(false);
+                try {
+                    const result = await request(['remote', 'status', host.alias]);
+                    toast(`${result.workspace} · ${result.coverage} · ${result.latency_ms} ms`);
+                } catch (error) {
+                    toast(error.message);
+                } finally {
+                    status.set_sensitive(true);
+                }
+            });
+            const revoke = new Gtk.Button({label: 'Revoke', valign: Gtk.Align.CENTER});
+            revoke.connect('clicked', async () => {
+                try {
+                    await request(['remote', 'revoke', host.alias]);
+                    hosts.remove(row);
+                    clearList(list);
+                    queueSearch();
+                } catch (error) {
+                    toast(error.message);
+                }
+            });
+            row.add_suffix(status);
+            row.add_suffix(revoke);
+            hosts.add(row);
+        }
+        if (!enrolled.length)
+            hosts.set_description('Verify a host key and add a shared root with devatlas remote enroll.');
+    } catch (error) {
+        hosts.set_description(error.message);
+    }
+    page.add(hosts);
     page.add(processing);
     page.add(shortcuts);
     dialog.add(page);
@@ -758,6 +827,7 @@ function activate() {
         const next = roots[scope.get_selected() - 1]?.id || '';
         if (next !== selectedRoot) {
             selectedRoot = next;
+            remoteSearch?.set_sensitive(!selectedRoot);
             queueSearch();
         }
     });
@@ -769,6 +839,10 @@ function activate() {
     filters.append(mode);
     filters.append(kind);
     surface.append(filters);
+    remoteSearch = new Gtk.CheckButton({label: 'Search enrolled SSH hosts', visible: !flatpak});
+    remoteSearch.set_tooltip_text('Send search terms to enrolled hosts when searching all workspaces');
+    remoteSearch.connect('toggled', queueSearch);
+    surface.append(remoteSearch);
     summary = label('', {wrap: true});
     summary.add_css_class('dim-label');
     surface.append(summary);
@@ -785,6 +859,9 @@ function activate() {
     list.add_css_class('boxed-list');
     stack.add_named(new Gtk.ScrolledWindow({child: list}), 'results');
     surface.append(stack);
+    nextResults = new Gtk.Button({label: 'More results', visible: false, halign: Gtk.Align.START});
+    nextResults.connect('clicked', () => search(searchCursor));
+    surface.append(nextResults);
     workload = label('Connecting to the local index…', {wrap: true});
     workload.add_css_class('dim-label');
     surface.append(workload);

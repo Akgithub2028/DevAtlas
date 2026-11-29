@@ -148,6 +148,8 @@ devatlas remote status research-box
 
 For a dedicated key, the host operator can use a restricted `authorized_keys` entry such as `restrict,command="/usr/bin/devatlas-remote serve --stdio" ssh-ed25519 PUBLIC_KEY`. Arrange the daemon environment through the host account's service or a fixed local wrapper for the forced command.
 
+In native GTK, enable **Search enrolled SSH hosts** from the all-workspaces view. Open a result for a fresh, bounded preview from its enrolled host. Settings displays each host key fingerprint and scope, with a connection check and revocation. In the CLI, use `devatlas search --remote --json -- QUERY`. Each source contributes up to `--limit` hits, with a cap of 20 per SSH host. Pass the returned cursor verbatim with the same query to continue. `devatlas hit RESULT_ID` fetches an excerpt and `devatlas resolve RESULT_ID` returns its scoped locator. Unavailable hosts and unsupported remote modes are reported per source.
+
 ## Scope and operating limits
 
 - Root selection rejects symlinked paths, overlapping grants and protected directories. Use `roots remove ROOT_ID` to revoke access immediately and queue index cleanup.

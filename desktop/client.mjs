@@ -14,6 +14,7 @@ export function subprocess(argv, cancellable = null) {
             reject(error);
             return;
         }
+        const cancelled = cancellable?.connect(() => process.send_signal(15));
         process.communicate_utf8_async(null, cancellable, (proc, result) => {
             try {
                 const [, output, error] = proc.communicate_utf8_finish(result);
@@ -22,6 +23,9 @@ export function subprocess(argv, cancellable = null) {
                 resolve(output);
             } catch (error) {
                 reject(error);
+            } finally {
+                if (cancelled)
+                    cancellable.disconnect(cancelled);
             }
         });
     });

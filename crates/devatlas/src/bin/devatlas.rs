@@ -1,6 +1,6 @@
 use devatlas::{
     ipc::{self, Locations, Request, Response},
-    linux,
+    linux, remote,
 };
 use std::{
     env,
@@ -24,7 +24,7 @@ devatlas roots shell ROOT_ID on|off
 devatlas roots git-metadata ROOT_ID DIRECTORY|off
 devatlas roots git-history ROOT_ID LIMIT
 devatlas scan [--workspace NAME] [--root ID] [--wait]
-devatlas search [--workspace NAME] [--root ID] [--literal|--regex|--semantic|--hybrid]
+devatlas search [--workspace NAME] [--root ID|--remote] [--literal|--regex|--semantic|--hybrid]
                 [--case fold|sensitive] [--limit N] [--cursor TOKEN] [--json] QUERY
 devatlas search --image-example FILE [FILTERS]
 devatlas hit HIT_ID
@@ -232,6 +232,7 @@ fn run() -> Result<(), String> {
     let mut positional = Vec::new();
     let mut flags = true;
     let mut wait = false;
+    let mut federate = false;
     while let Some(arg) = args.next() {
         if !flags {
             positional.push(arg);
@@ -265,6 +266,7 @@ fn run() -> Result<(), String> {
                 request.notebook_outputs = true
             }
             Some("--wait") if request.op == ipc::SCAN => wait = true,
+            Some("--remote") if request.op == ipc::SEARCH => federate = true,
             Some("--literal" | "--regex") if request.op == ipc::SEARCH => {
                 if request.mode != ipc::LEXICAL {
                     return Err("choose one search mode".into());
@@ -392,10 +394,30 @@ fn run() -> Result<(), String> {
         _ if !positional.is_empty() => return Err("unexpected positional arguments".into()),
         _ => {}
     }
+    let locations = Locations::from_env().map_err(|err| err.to_string())?;
+    if matches!(request.op, ipc::HIT | ipc::RESOLVE) && request.hit.starts_with("ssh:") {
+        if request.shell_only || !request.root.is_empty() || !request.workspace.is_empty() {
+            return Err("remote results can only be resolved through their enrolled scope".into());
+        }
+        let response = remote::resolve(&locations, &request.hit, request.op == ipc::HIT)
+            .map_err(|err| err.to_string())?;
+        print_response(&response, request.op, json, None);
+        return Ok(());
+    }
+    let cursor = if federate {
+        std::mem::take(&mut request.cursor)
+    } else {
+        String::new()
+    };
     request
         .validate()
         .map_err(|_| "request fields exceed protocol limits")?;
-    let locations = Locations::from_env().map_err(|err| err.to_string())?;
+    if federate {
+        let (response, coverage) =
+            remote::federated(&locations, request, &cursor).map_err(|err| err.to_string())?;
+        print_response(&response, ipc::SEARCH, json, Some(&coverage));
+        return Ok(());
+    }
     let socket = locations.socket();
     let mut response = match ipc::call(&socket, &request) {
         Ok(response) => checked(response)?,
@@ -427,7 +449,7 @@ fn run() -> Result<(), String> {
             response.major, response.minor
         );
     }
-    print_response(&response, op, json);
+    print_response(&response, op, json, None);
     Ok(())
 }
 
@@ -541,7 +563,7 @@ fn safe(text: &str) -> String {
         .collect()
 }
 
-fn print_response(response: &Response, op: u64, json: bool) {
+fn print_response(response: &Response, op: u64, json: bool, coverage: Option<&[remote::Coverage]>) {
     if json {
         let roots: Vec<_> = response
             .roots
@@ -558,6 +580,7 @@ fn print_response(response: &Response, op: u64, json: bool) {
             .hits
             .iter()
             .map(|h| {
+                let host = remote::hit_host(&h.id);
                 let location = h.locations.iter().find(|l| l.kind != "media_coverage").map(|l| serde_json::json!({
                 "kind": l.kind, "page": l.page, "cell": l.cell, "index": l.index,
                 "line": l.line, "column": l.column, "start_ms": l.start_ms, "end_ms": l.end_ms,
@@ -579,10 +602,11 @@ fn print_response(response: &Response, op: u64, json: bool) {
                     "snippet": h.snippet, "match_start": h.match_start, "match_end": h.match_end,
                     "state": h.state, "location": location, "evidence": h.evidence,
                     "media_coverage": media_coverage,
+                    "source": if host.is_some() { "ssh" } else { "local" }, "host": host,
                 })
             })
             .collect();
-        let output = serde_json::json!({
+        let mut output = serde_json::json!({
             "daemon": true, "backend": "tantivy", "request_id": response.id,
             "roots": roots, "hits": hits, "cursor": response.cursor, "partial": response.partial,
             "files": response.files, "content_files": response.content_files, "bytes": response.bytes,
@@ -596,6 +620,9 @@ fn print_response(response: &Response, op: u64, json: bool) {
             "vector_failed": response.vector_failed,
             "models": serde_json::from_str::<serde_json::Value>(&response.model_status).unwrap_or_default(),
         });
+        if let Some(coverage) = coverage {
+            output["coverage"] = serde_json::json!(coverage);
+        }
         println!("{output}");
         return;
     }
@@ -611,8 +638,9 @@ fn print_response(response: &Response, op: u64, json: bool) {
         );
     }
     for hit in &response.hits {
+        let host = remote::hit_host(&hit.id).map_or(String::new(), |host| format!("{host}:"));
         println!(
-            "{}:{}  [{}]  {}",
+            "{host}{}:{}  [{}]  {}",
             safe(&String::from_utf8_lossy(&hit.path)),
             hit.line,
             hit.kind,
@@ -654,6 +682,19 @@ fn print_response(response: &Response, op: u64, json: bool) {
     }
     if response.partial {
         println!("Coverage is partial. See devatlas status for root state.");
+    }
+    if let Some(coverage) = coverage {
+        for item in coverage {
+            println!(
+                "{}: {} ({} ms){}",
+                item.host,
+                item.state,
+                item.latency_ms,
+                item.error
+                    .as_ref()
+                    .map_or(String::new(), |error| format!(" · {}", safe(error)))
+            );
+        }
     }
     if !response.cursor.is_empty() {
         println!("Next cursor {}", response.cursor);

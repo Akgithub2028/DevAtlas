@@ -5,6 +5,7 @@ import argparse
 import base64
 from contextlib import contextmanager
 import hashlib
+import json
 import os
 from pathlib import Path
 import secrets
@@ -13,10 +14,11 @@ import struct
 import subprocess
 import tempfile
 import threading
+import time
 
 import paramiko
 
-from atlas_harness import Atlas, fields, string, uint
+from atlas_harness import Atlas, eventually, fields, string, uint
 
 
 class Identity(paramiko.ServerInterface):
@@ -53,6 +55,12 @@ class Handler(socketserver.BaseRequestHandler):
             transport.start_server(server=identity)
             channel = transport.accept(5)
             if not channel or not identity.exec.wait(5):
+                return
+            if self.server.pause:
+                self.server.accepted.set()
+                while transport.is_active():
+                    time.sleep(0.02)
+                self.server.disconnected.set()
                 return
             channel.settimeout(10)
             with subprocess.Popen(
@@ -97,6 +105,9 @@ def ssh_fixture(base, atlas):
         server.atlas = atlas
         server.host_key = paramiko.RSAKey.generate(2048)
         server.public_key = public_key
+        server.pause = False
+        server.accepted = threading.Event()
+        server.disconnected = threading.Event()
         known_hosts = base / "known_hosts"
         known_hosts.write_text(f"atlas-fixture {server.host_key.get_name()} {server.host_key.get_base64()}\n")
         config = base / "ssh_config"
@@ -204,12 +215,125 @@ def test_enrollment(base, remote):
     print("PASS pinned host enrollment, identity authentication, changed-key and invalid-configuration denial, and local revocation")
 
 
+def test_federation(base, remote, xvfb):
+    base.mkdir()
+    source = base / "shared"
+    source.mkdir()
+    for i in range(2):
+        (source / f"remote-{i}.txt").write_text("federated cupola fixture\n")
+    root = remote.add(source)
+    remote.wait(root)
+    agent(remote, "share", root)
+    with ssh_fixture(base, remote) as (server, config, _):
+        key = server.host_key
+        pub = base / "host.pub"
+        pub.write_text(f"{key.get_name()} {key.get_base64()}\n")
+        fingerprint = "SHA256:" + base64.b64encode(hashlib.sha256(key.asbytes()).digest()).decode().rstrip("=")
+        source = base / "on-device"
+        source.mkdir()
+        for i in range(2):
+            (source / f"local-{i}.txt").write_text("federated cupola fixture\n")
+        with Atlas(base / "local", remote.bin_dir, False, DEVATLAS_SSH_CONFIG=str(config)) as local:
+            local.wait(local.add(source))
+            local.json("remote", "enroll", "atlas-fixture", root, pub, fingerprint)
+            one = local.json("search", "--remote", "--limit", "1", "cupola")
+            assert [hit["source"] for hit in one["hits"]] == ["local", "ssh"], one
+            assert not one["partial"] and one["cursor"], one
+            assert all(item["state"] == "searched" and item["latency_ms"] < 3000 for item in one["coverage"])
+            remote_hit = one["hits"][1]
+            assert remote_hit["host"] == "atlas-fixture"
+            resolved = local.json("resolve", remote_hit["id"])["hits"][0]
+            assert resolved["path"] == remote_hit["path"] and not resolved["snippet"]
+            excerpt = local.json("hit", remote_hit["id"])["hits"][0]
+            assert excerpt["path"] == resolved["path"] and "cupola" in excerpt["snippet"]
+            two = local.json("search", "--remote", "--limit", "1", "--cursor", one["cursor"], "cupola")
+            assert [hit["source"] for hit in two["hits"]] == ["local", "ssh"], two
+            assert {hit["id"] for hit in one["hits"]}.isdisjoint(hit["id"] for hit in two["hits"])
+            assert not two["cursor"], two
+            assert local.run("search", "--remote", "--limit", "1", "--cursor", one["cursor"], "changed",
+                             check=False).returncode
+            if xvfb:
+                test_desktop(local, xvfb)
+            server.pause = True
+            timeout = local.json("search", "--remote", "--deadline-ms", "950", "cupola")
+            assert timeout["partial"] and all(hit["source"] == "local" for hit in timeout["hits"]), timeout
+            assert {item["state"] for item in timeout["coverage"]} == {"searched", "timeout"}, timeout
+            assert server.disconnected.wait(3), "timed-out SSH process survived its deadline"
+            server.accepted.clear()
+            server.disconnected.clear()
+            with subprocess.Popen([local.bin_dir / "devatlas", "search", "--remote", "--deadline-ms", "6000", "cupola"],
+                                  env=local.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+                try:
+                    assert server.accepted.wait(4), "SSH session was never started"
+                    process.terminate()
+                    process.communicate(timeout=3)
+                    assert server.disconnected.wait(2), "cancelled search left the SSH channel open"
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+    print("PASS federated local/SSH ranking, pagination, scoped activation, timeout and cancellation")
+
+
+def test_desktop(local, xvfb):
+    from editor_live_milestone3 import virtual_display
+
+    with virtual_display(xvfb) as display, tempfile.TemporaryFile(mode="w+") as log:
+        trace = local.directory / "desktop-dispatch.jsonl"
+        wrapper = local.directory / "trace-cli"
+        wrapper.write_text("#!/usr/bin/python3\nimport json, os, sys\n"
+                           "with open(os.environ['DEVATLAS_FIXTURE_TRACE'], 'a') as trace:\n"
+                           "    trace.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+                           "os.execv(os.environ['DEVATLAS_FIXTURE_CLI'], sys.argv)\n")
+        wrapper.chmod(0o700)
+        env = local.env | {"DISPLAY": display, "GDK_BACKEND": "x11", "GSK_RENDERER": "cairo",
+                           "GSETTINGS_BACKEND": "memory", "GTK_A11Y": "none", "GIO_USE_VFS": "local",
+                           "GTK_USE_PORTAL": "0", "DEVATLAS_CLI": str(wrapper),
+                           "DEVATLAS_FIXTURE_TRACE": str(trace),
+                           "DEVATLAS_FIXTURE_CLI": str(local.bin_dir / "devatlas")}
+        app = Path(__file__).resolve().parents[1] / "desktop/devatlas-desktop"
+        gui = subprocess.Popen([app, "--query", "cupola"], env=env, stdout=log, stderr=log)
+
+        def xdo(*args, check=True):
+            return subprocess.run(["xdotool", *args], env=env, capture_output=True,
+                                  check=check, timeout=4, text=True).stdout.strip()
+
+        def calls():
+            if trace.exists():
+                return [json.loads(line) for line in trace.read_text().splitlines() if line.endswith("]")]
+            return []
+
+        try:
+            window = eventually(lambda: xdo("search", "--onlyvisible", "--name", "^DevAtlas$", check=False),
+                                timeout=45, interval=0.15).splitlines()[-1]
+            xdo("windowfocus", window)
+            eventually(lambda: any(args[1] == "search" for args in calls()))
+            assert not any("--remote" in args for args in calls()), "remote search was enabled before opt-in"
+            xdo("key", "ctrl+k", "Tab", "Tab", "Tab", "Tab", "space")
+            eventually(lambda: any(args[1] == "search" and "--remote" in args for args in calls()))
+            time.sleep(1)
+            xdo("key", "ctrl+k", "Return", "Down", "Return")
+            eventually(lambda: any(args[1] == "hit" and args[2].startswith("ssh:atlas-fixture:") for args in calls()))
+        except AssertionError as error:
+            log.seek(0)
+            raise AssertionError(f"{error}\nGTK log:\n{log.read()}\nDesktop calls: {calls()}") from error
+        finally:
+            if gui.poll() is None:
+                gui.terminate()
+            gui.wait(timeout=5)
+            log.seek(0)
+            output = log.read()
+            assert "JS ERROR" not in output and "Gjs-CRITICAL" not in output, output
+    print("PASS native GTK opt-in, remote results and bounded activation under private Xvfb")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--bin-dir", type=Path, required=True)
+    parser.add_argument("--xvfb", type=Path, help="also verify GTK on this private Xvfb under dbus-run-session")
     options = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="devatlas-m4-") as directory:
         base = Path(directory)
         with Atlas(base / "remote", options.bin_dir, False) as remote:
             test_agent(base, remote)
             test_enrollment(base / "enrollment", remote)
+            test_federation(base / "federation", remote, options.xvfb)

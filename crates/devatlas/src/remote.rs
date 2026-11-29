@@ -19,7 +19,7 @@ use std::{
 };
 
 mod client;
-pub use client::command;
+pub use client::{command, federated, hit_host, resolve, Coverage};
 
 const MAX_RESULTS: u64 = 20;
 const MAX_DEADLINE_MS: u64 = 2500;
@@ -132,7 +132,7 @@ fn execute(locations: &Locations, request: &Request) -> Response {
     let op = match request.op {
         ipc::STATUS => ipc::LIST_ROOTS,
         ipc::SEARCH if request.mode <= ipc::REGEX => ipc::SEARCH,
-        ipc::HIT | ipc::RESOLVE if !request.hit.starts_with(['g', 'v']) => ipc::RESOLVE,
+        ipc::HIT | ipc::RESOLVE if !request.hit.starts_with(['g', 'v']) => request.op,
         _ => {
             return response(
                 request,
@@ -237,7 +237,7 @@ fn execute(locations: &Locations, request: &Request) -> Response {
         }
         true
     });
-    if op == ipc::RESOLVE && result.hits.len() != 1 {
+    if matches!(op, ipc::HIT | ipc::RESOLVE) && result.hits.len() != 1 {
         return response(
             request,
             "stale_revision",

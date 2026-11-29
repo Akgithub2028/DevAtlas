@@ -1,11 +1,12 @@
 use super::{root_id, TimedIo, MAX_RESULTS};
 use crate::{
     catalog,
-    ipc::{self, Locations, Request, Response},
+    ipc::{self, Hit, Locations, Message, Request, Response},
     linux,
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::{BTreeMap, HashSet, VecDeque},
     ffi::OsString,
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
@@ -239,6 +240,20 @@ fn exchange(
     until: Instant,
 ) -> io::Result<Response> {
     let mut command = Command::new("/usr/bin/ssh");
+    let parent = std::process::id() as libc::pid_t;
+    // A cancelled desktop request terminates the CLI process. Ensure its SSH
+    // child also exits if the CLI cannot run its normal cleanup.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if libc::getppid() != parent {
+                return Err(io::Error::from_raw_os_error(libc::EINTR));
+            }
+            Ok(())
+        });
+    }
     if let Some(config) = std::env::var_os(SSH_CONFIG_ENV) {
         if !Path::new(&config).is_absolute() {
             return Err(invalid("DEVATLAS_SSH_CONFIG must be an absolute path"));
@@ -413,6 +428,284 @@ fn status(locations: &Locations, enrollment: &Enrollment) -> io::Result<serde_js
         serde_json::json!({"host": enrollment, "coverage": root.coverage, "workspace": root.workspace,
         "job": root.job, "latency_ms": start.elapsed().as_millis()}),
     )
+}
+
+#[derive(Serialize)]
+pub struct Coverage {
+    pub host: String,
+    pub state: &'static str,
+    pub latency_ms: u128,
+    pub error: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Cursor {
+    query: String,
+    sources: BTreeMap<String, String>,
+}
+
+fn remote_id(id: &str) -> Option<(&str, &str, &str)> {
+    let rest = id.strip_prefix("ssh:")?;
+    let (alias, rest) = rest.split_once(':')?;
+    let (generation, hit) = rest.split_once(':')?;
+    if valid_alias(alias) && root_id(generation) && safe_hit_id(hit) {
+        Some((alias, generation, hit))
+    } else {
+        None
+    }
+}
+
+fn safe_hit_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b".-".contains(&byte))
+}
+
+pub fn hit_host(id: &str) -> Option<&str> {
+    remote_id(id).map(|(alias, _, _)| alias)
+}
+
+fn enforce_scope(host: &Enrollment, request: &Request, response: &mut Response) -> io::Result<()> {
+    if !response.roots.is_empty()
+        || !response.preview.is_empty()
+        || response.hits.len() > MAX_RESULTS as usize
+        || response.cursor.len() > 128
+        || response.hits.iter().any(|hit| {
+            hit.root != host.root
+                || (!request.workspace.is_empty() && hit.workspace != request.workspace)
+                || hit.kind == "git"
+                || !safe_hit_id(&hit.id)
+                || !super::safe_relative(linux::path(&hit.path))
+                || hit.path.contains(&0)
+                || hit.snippet.len() > super::MAX_EXCERPT_BYTES
+                || hit.locations.len() > 8
+                || hit
+                    .locations
+                    .iter()
+                    .any(|loc| !loc.dependency_path.is_empty())
+        })
+    {
+        return Err(io::Error::other(
+            "remote reply exceeds the approved scope or protocol bounds",
+        ));
+    }
+    for hit in &mut response.hits {
+        hit.id = format!("ssh:{}:{}:{}", host.alias, host.generation, hit.id);
+    }
+    Ok(())
+}
+
+pub fn resolve(locations: &Locations, id: &str, excerpt: bool) -> io::Result<Response> {
+    let Some((alias, generation, hit)) = remote_id(id) else {
+        return Err(invalid("invalid remote result locator"));
+    };
+    let host = get(locations, alias)?;
+    if host.generation != generation {
+        return Err(invalid("remote result belongs to a revoked enrollment"));
+    }
+    let request = Request {
+        op: if excerpt { ipc::HIT } else { ipc::RESOLVE },
+        hit: hit.into(),
+        ..Request::default()
+    };
+    let mut response = exchange(
+        locations,
+        &host,
+        request.clone(),
+        Instant::now() + CONNECT_TIMEOUT,
+    )?;
+    enforce_scope(&host, &request, &mut response)?;
+    if response.hits.len() != 1 || response.hits[0].id != id {
+        return Err(io::Error::other("remote result is no longer available"));
+    }
+    Ok(response)
+}
+
+pub fn federated(
+    locations: &Locations,
+    mut request: Request,
+    cursor: &str,
+) -> io::Result<(Response, Vec<Coverage>)> {
+    if request.op != ipc::SEARCH || request.shell_only || !request.root.is_empty() {
+        return Err(invalid(
+            "remote search requires an explicit search across roots",
+        ));
+    }
+    if cursor.len() > 4096 {
+        return Err(invalid("invalid federated search cursor"));
+    }
+    let hosts = list(locations).or_else(|error| match error.kind() {
+        io::ErrorKind::NotFound if !locations.config.exists() => Ok(Vec::new()),
+        _ => Err(error),
+    })?;
+    let key_request = Request {
+        id: 0,
+        deadline_ms: 0,
+        ..request.clone()
+    };
+    let query = blake3::hash(&key_request.encode()).to_hex().to_string();
+    if request.limit == 0 {
+        request.limit = MAX_RESULTS;
+    }
+    let sources = if cursor.is_empty() {
+        std::iter::once(("local".to_owned(), String::new()))
+            .chain(
+                hosts
+                    .iter()
+                    .map(|host| (host.generation.clone(), String::new())),
+            )
+            .collect()
+    } else {
+        let previous: Cursor =
+            serde_json::from_str(cursor).map_err(|_| invalid("invalid federated search cursor"))?;
+        if previous.query != query
+            || previous.sources.is_empty()
+            || previous.sources.len() > MAX_HOSTS + 1
+            || previous
+                .sources
+                .iter()
+                .any(|(key, value)| (key != "local" && !root_id(key)) || value.len() > 128)
+        {
+            return Err(invalid("federated search cursor does not match the query"));
+        }
+        previous.sources
+    };
+    let local_time = Duration::from_millis(if request.deadline_ms == 0 {
+        3000
+    } else {
+        request.deadline_ms
+    });
+    let remote_time = local_time.min(CONNECT_TIMEOUT);
+    let start = Instant::now();
+    let mut pages = VecDeque::new();
+    let mut coverage = Vec::new();
+    let mut pending = BTreeMap::new();
+    thread::scope(|scope| {
+        let mut tasks = Vec::new();
+        if let Some(cursor) = sources.get("local") {
+            let local = Request {
+                cursor: cursor.clone(),
+                ..request.clone()
+            };
+            tasks.push((
+                "local",
+                "local",
+                scope.spawn(move || {
+                    let response = ipc::call_socket(
+                        &locations.socket(),
+                        &local,
+                        local_time + Duration::from_millis(500),
+                    )?;
+                    if !response.error.is_empty() {
+                        return Err(io::Error::other(response.error));
+                    }
+                    Ok((response, start.elapsed()))
+                }),
+            ));
+        }
+        for host in &hosts {
+            let Some(cursor) = sources.get(&host.generation) else {
+                continue;
+            };
+            let remote = Request {
+                cursor: cursor.clone(),
+                deadline_ms: remote_time.as_millis() as u64,
+                path: Vec::new(),
+                ..request.clone()
+            };
+            tasks.push((
+                &host.alias,
+                &host.generation,
+                scope.spawn(move || {
+                    if remote.mode > ipc::REGEX {
+                        return Err(io::Error::new(
+                            io::ErrorKind::Unsupported,
+                            "search mode is unavailable over SSH",
+                        ));
+                    }
+                    let mut reply = exchange(locations, host, remote.clone(), start + remote_time)?;
+                    enforce_scope(host, &remote, &mut reply)?;
+                    Ok((reply, start.elapsed()))
+                }),
+            ));
+        }
+        if tasks.len() != sources.len() {
+            coverage.push(Coverage {
+                host: "remote".into(),
+                state: "unavailable",
+                latency_ms: 0,
+                error: Some("an SSH host enrollment changed during pagination".into()),
+            });
+        }
+        for (label, source, task) in tasks {
+            let result = task
+                .join()
+                .unwrap_or_else(|_| Err(io::Error::other("search worker failed")));
+            match result {
+                Ok((reply, duration)) => {
+                    let state = if reply.partial { "partial" } else { "searched" };
+                    coverage.push(Coverage {
+                        host: label.into(),
+                        state,
+                        latency_ms: duration.as_millis(),
+                        error: None,
+                    });
+                    if !reply.cursor.is_empty() {
+                        pending.insert(source.into(), reply.cursor);
+                    }
+                    pages.push_back(VecDeque::from(reply.hits));
+                }
+                Err(error) => {
+                    let state = match error.kind() {
+                        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => "timeout",
+                        io::ErrorKind::Unsupported => "unsupported",
+                        _ => "unavailable",
+                    };
+                    coverage.push(Coverage {
+                        host: label.into(),
+                        state,
+                        latency_ms: start.elapsed().as_millis(),
+                        error: Some(error.to_string()),
+                    });
+                }
+            }
+        }
+    });
+    let mut ids = HashSet::new();
+    let mut hits: Vec<Hit> = Vec::new();
+    while let Some(mut page) = pages.pop_front() {
+        if let Some(hit) = page.pop_front() {
+            if ids.insert(hit.id.clone()) {
+                hits.push(hit);
+            }
+        }
+        if !page.is_empty() {
+            pages.push_back(page);
+        }
+    }
+    let cursor = if pending.is_empty() {
+        String::new()
+    } else {
+        serde_json::to_string(&Cursor {
+            query,
+            sources: pending,
+        })?
+    };
+    let partial = coverage.iter().any(|item| item.state != "searched");
+    Ok((
+        Response {
+            major: ipc::MAJOR,
+            minor: ipc::MINOR,
+            id: request.id,
+            hits,
+            cursor,
+            partial,
+            ..Response::default()
+        },
+        coverage,
+    ))
 }
 
 pub fn command(args: Vec<OsString>) -> io::Result<()> {
