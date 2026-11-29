@@ -212,7 +212,7 @@ pub(super) fn redact(_locations: &Locations, bytes: &[u8]) -> String {
                         || matches!(c, '/' | '\\' | ':' | '=' | '\'' | '"' | ',' | '(' | ')')
                 })
                 .any(|part| policy::protected(part.as_ref()));
-            if credential || protected {
+            if credential || protected || line.chars().any(|c| c.is_control() && c != '\t') {
                 "[redacted line]"
             } else {
                 line
@@ -247,7 +247,18 @@ fn import_image(locations: &Locations, root: &str, path: &str) -> io::Result<()>
     if bytes.len() > 2 * 1024 * 1024 {
         return Err(store::error("screenshot exceeds its size limit"));
     }
-    let buffer = crate::worker::buffer(&bytes)?;
+    store_image(locations, root, &bytes, "manual_screenshot")
+}
+
+fn store_image(locations: &Locations, root: &str, bytes: &[u8], source: &str) -> io::Result<()> {
+    if !vault::unlocked(locations) {
+        return Err(store::error("capture vault is locked"));
+    }
+    store::root(locations, root)?.open()?;
+    if bytes.is_empty() || bytes.len() > 2 * 1024 * 1024 {
+        return Err(store::error("screenshot exceeds its size limit"));
+    }
+    let buffer = crate::worker::buffer(bytes)?;
     let cancel = || !vault::unlocked(locations);
     let deadline = Instant::now() + Duration::from_secs(15);
     let input = extract::Input {
@@ -255,8 +266,50 @@ fn import_image(locations: &Locations, root: &str, path: &str) -> io::Result<()>
         deadline,
         cancelled: &cancel,
     };
-    let found = extract::run("image", &input, false, path, &locations.data)
-        .map_err(|_| store::error("restricted screenshot extraction unavailable"))?;
+    let preview = input
+        .decode(
+            "/usr/bin/ffmpeg",
+            &[
+                "-nostdin",
+                "-v",
+                "error",
+                "-max_alloc",
+                "41943040",
+                "-threads",
+                "1",
+                "-max_pixels",
+                "20000000",
+                "-protocol_whitelist",
+                "fd",
+                "-i",
+                "fd:",
+                "-map",
+                "0:v:0",
+                "-vf",
+                "scale=1080:1080:force_original_aspect_ratio=decrease",
+                "-frames:v",
+                "1",
+                "-threads",
+                "1",
+                "-f",
+                "image2pipe",
+                "-c:v",
+                "png",
+                "pipe:1",
+            ],
+            None,
+            2 * 1024 * 1024,
+        )
+        .map_err(|_| store::error("restricted screenshot decoding unavailable"))?;
+    let mut found = extract::Extraction::default();
+    extract::ocr(
+        &input,
+        &preview,
+        &locations.data,
+        extract::Anchor::default(),
+        &mut found,
+    )
+    .map_err(|_| store::error("restricted screenshot OCR unavailable"))?;
     let text = found
         .chunks
         .into_iter()
@@ -272,9 +325,9 @@ fn import_image(locations: &Locations, root: &str, path: &str) -> io::Result<()>
             root,
             kind: "screenshot",
             cwd: ".",
-            source: "manual_screenshot",
+            source,
             text: &body[..body.floor_char_boundary(vault::TEXT_LIMIT)],
-            image: &bytes,
+            image: &preview,
         },
     )?;
     store::print(&id)
@@ -289,6 +342,11 @@ pub(super) fn command(locations: &Locations, args: Vec<OsString>) -> io::Result<
         })
         .collect::<io::Result<Vec<_>>>()?;
     match values.as_slice() {
+        ["import-frame", root] => {
+            let mut bytes = Vec::new();
+            io::stdin().take(2 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
+            store_image(locations,root,&bytes,"portal_window")
+        }
         ["import-screenshot", root, image] => import_image(locations, root, image),
         [action @ ("pause" | "resume" | "stop"), id] if store::id(id) => {
             let state = path(locations, id);

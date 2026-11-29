@@ -1,3 +1,4 @@
+import {captureWindow, saveWindowFrame} from './screen-capture.mjs';
 import Adw from 'gi://Adw?version=1';
 import Gdk from 'gi://Gdk?version=4.0';
 import Gio from 'gi://Gio';
@@ -213,6 +214,186 @@ async function preview(id) {
     } catch (error) {
         toast(error.message);
     }
+}
+
+async function showTimeline() {
+    await daemonReady;
+    const root = roots.find(item => item.id === selectedRoot) ?? (roots.length === 1 ? roots[0] : null);
+    if (!root)
+        throw new Error('Select a workspace to view its timeline');
+    const dialog = new Adw.Dialog({title: `Timeline · ${root.workspace}`, content_width: 700, content_height: 560});
+    const content = new Gtk.Box({orientation: Gtk.Orientation.VERTICAL, spacing: 12,
+        margin_top: 18, margin_bottom: 18, margin_start: 18, margin_end: 18});
+    const rows = new Gtk.Box({orientation: Gtk.Orientation.VERTICAL, spacing: 8});
+    const controls = new Gtk.Box({spacing: 8});
+    const field = accessible(new Gtk.SearchEntry({hexpand: true, placeholder_text: 'Search private captures'}),
+        'Search private captures');
+    const lock = new Gtk.Button({label: 'Unlock vault'});
+    const screenshot = new Gtk.Button({label: 'Import screenshot'});
+    const screen = new Gtk.Button({label: 'Capture window'});
+    const stop = new Gtk.Button({label: 'Stop sharing', visible: false});
+    let sharing = null;
+    const history = new Gtk.Button({label: 'Show timeline'});
+    const next = new Gtk.Button({label: 'Older events', visible: false});
+    let cursor = null;
+    const status = async () => {
+        const vault = await request(['vault', 'status']);
+        lock.set_label(vault.unlocked ? 'Lock vault' : 'Unlock vault');
+        field.set_sensitive(vault.unlocked);
+        screenshot.set_sensitive(vault.unlocked);
+        screen.set_sensitive(vault.unlocked && !sharing);
+        return vault.unlocked;
+    };
+    const clear = () => {
+        for (let child = rows.get_first_child(); child; child = rows.get_first_child())
+            rows.remove(child);
+    };
+    const add = (text, button = null, callback = null) => {
+        const row = new Gtk.Box({spacing: 10});
+        row.append(label(text, {wrap: true, wrap_mode: Pango.WrapMode.WORD_CHAR, hexpand: true, selectable: true}));
+        if (button) {
+            const open = new Gtk.Button({label: button, valign: Gtk.Align.CENTER});
+            open.connect('clicked', () => callback().catch(error => toast(error.message)));
+            row.append(open);
+        }
+        rows.append(row);
+    };
+    const date = utc => new Date(utc).toLocaleString();
+    const showCapture = async id => {
+        const capture = await request(['vault', 'hit', root.id, id]);
+        clear();
+        add(`${capture.kind} · ${date(capture.utc_ms)} · ${capture.cwd}`);
+        if (capture.image_bytes_hex) {
+            const hex = capture.image_bytes_hex;
+            const bytes = Uint8Array.from(hex.match(/../g), byte => Number.parseInt(byte, 16));
+            const picture = Gtk.Picture.new_for_paintable(Gdk.Texture.new_from_bytes(GLib.Bytes.new(bytes)));
+            accessible(picture, 'Imported screenshot');
+            picture.set_size_request(-1, 240);
+            picture.set_can_shrink(true);
+            rows.append(picture);
+        }
+        if (capture.body)
+            add(capture.body);
+        next.set_visible(false);
+    };
+    const events = async (before = null) => {
+        const page = await request(['timeline', root.id, ...(before ? ['--before', before] : [])]);
+        clear();
+        if (!page.events.length)
+            add('No recorded events');
+        for (const event of page.events) {
+            const source = event.source;
+            const detail = source.path || source.cwd || source.oid || source.id || '';
+            const caption = `${date(event.utc_ms)} · ${event.kind} · ${detail}`;
+            if (event.kind === 'capture') {
+                add(caption, 'Open capture', () => showCapture(source.id));
+            } else if (event.kind === 'file' && source.action !== 'removed') {
+                add(caption, 'Inspect file', async () => {
+                    const file = Gio.File.new_for_path(root.path).resolve_relative_path(source.path);
+                    const result = await request(['inspect', '--', file.get_path()]);
+                    if (result.hits[0]) {
+                        dialog.close();
+                        await preview(result.hits[0].id);
+                    }
+                });
+            } else {
+                add(caption);
+            }
+        }
+        cursor = page.next;
+        next.set_visible(Boolean(cursor));
+    };
+    lock.connect('clicked', async () => {
+        try {
+            const unlocked = await status();
+            await request(['vault', unlocked ? 'lock' : 'unlock']);
+            await status();
+            if (unlocked) {
+                sharing?.cancel();
+                field.set_text('');
+                await events();
+            }
+        } catch (error) {
+            toast(error.message);
+        }
+    });
+    screenshot.connect('clicked', () => {
+        const selector = new Gtk.FileDialog({title: 'Choose a screenshot to import privately'});
+        selector.open(window, null, (fileDialog, result) => {
+            let file;
+            try {
+                file = fileDialog.open_finish(result);
+            } catch {
+                return;
+            }
+            if (file?.is_native())
+                request(['capture', 'import-screenshot', root.id, file.get_path()])
+                    .then(showCapture).catch(error => toast(error.message));
+        });
+    });
+    stop.connect('clicked', () => sharing?.cancel());
+    dialog.connect('closed', () => sharing?.cancel());
+    screen.connect('clicked', async () => {
+        sharing = new Gio.Cancellable();
+        screen.set_sensitive(false);
+        stop.set_visible(true);
+        try {
+            const frame = await captureWindow(sharing);
+            clear();
+            const picture = Gtk.Picture.new_for_paintable(Gdk.Texture.new_from_bytes(frame));
+            accessible(picture, 'Preview of selected window');
+            picture.set_size_request(-1, 250);
+            picture.set_can_shrink(true);
+            rows.append(picture);
+            const decision = new Gtk.Box({spacing: 8});
+            const retain = new Gtk.Button({label: 'Save to private vault'});
+            const discard = new Gtk.Button({label: 'Discard frame'});
+            retain.connect('clicked', () => {
+                retain.set_sensitive(false);
+                saveWindowFrame(root.id, frame, new Gio.Cancellable())
+                    .then(showCapture).catch(error => toast(error.message));
+            });
+            discard.connect('clicked', () => events().catch(error => toast(error.message)));
+            decision.append(retain);
+            decision.append(discard);
+            rows.append(decision);
+        } catch (error) {
+            toast(error.message);
+        } finally {
+            sharing = null;
+            stop.set_visible(false);
+            await status().catch(error => toast(error.message));
+        }
+    });
+    field.connect('activate', async () => {
+        try {
+            const hits = await request(['vault', 'search', root.id, field.get_text().trim()]);
+            clear();
+            next.set_visible(false);
+            if (!hits.length)
+                add('No private matches');
+            for (const hit of hits)
+                add(`${date(hit.utc_ms)} · ${hit.kind}\n${hit.snippet}`, 'Open capture', () => showCapture(hit.id));
+        } catch (error) {
+            toast(error.message);
+        }
+    });
+    history.connect('clicked', () => events().catch(error => toast(error.message)));
+    next.connect('clicked', () => events(cursor).catch(error => toast(error.message)));
+    for (const widget of [field, lock, screenshot])
+        controls.append(widget);
+    const screenControls = new Gtk.Box({spacing: 8});
+    screenControls.append(screen);
+    screenControls.append(stop);
+    for (const widget of [controls, screenControls, history, rows, next])
+        content.append(widget);
+    const toolbar = new Adw.ToolbarView();
+    toolbar.add_top_bar(new Adw.HeaderBar());
+    toolbar.set_content(new Gtk.ScrolledWindow({child: content, vexpand: true}));
+    dialog.set_child(toolbar);
+    await status();
+    await events();
+    dialog.present(window);
 }
 
 async function showLineage(path) {
@@ -472,6 +653,12 @@ function activate() {
         tooltip_text: 'Settings'}), 'Settings');
     settingsButton.connect('clicked', () => showSettings().catch(error => toast(error.message)));
     header.pack_end(settingsButton);
+    if (!flatpak) {
+        const timelineButton = accessible(new Gtk.Button({icon_name: 'document-open-recent-symbolic',
+            tooltip_text: 'Workspace timeline'}), 'Workspace timeline');
+        timelineButton.connect('clicked', () => showTimeline().catch(error => toast(error.message)));
+        header.pack_end(timelineButton);
+    }
 
     const surface = new Gtk.Box({
         orientation: Gtk.Orientation.VERTICAL, spacing: 12,
