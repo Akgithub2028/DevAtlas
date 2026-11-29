@@ -1,5 +1,6 @@
 pub mod catalog;
 mod code;
+pub mod community;
 mod config_keys;
 mod enrichment;
 mod extract;

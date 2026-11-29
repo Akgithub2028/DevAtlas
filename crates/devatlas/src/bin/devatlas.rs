@@ -41,6 +41,8 @@ devatlas enrichment pause|resume|battery-on|battery-auto
 devatlas open-search [-- QUERY]
 devatlas daemon start|stop|status
 devatlas data delete --yes
+devatlas run --root ID [--cwd DIR] [--input FILE] [--output FILE] -- PROGRAM [ARGS]
+devatlas runs ROOT_ID
 
 Use devatlasd --foreground when running without systemd.";
 
@@ -71,6 +73,14 @@ fn run() -> Result<(), String> {
     }
     if verb == "--version" {
         println!("devatlas {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    if let Some(command @ ("run" | "runs")) = verb.to_str() {
+        if let Some(status) =
+            devatlas::community::command(command, args.collect()).map_err(|err| err.to_string())?
+        {
+            std::process::exit(status);
+        }
         return Ok(());
     }
     if verb == "daemon" {
