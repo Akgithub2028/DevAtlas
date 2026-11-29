@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="136" viewBox="0 0 640 136">
+  <title>DevAtlas</title>
+  <defs>
+    <linearGradient id="panel" x1="0" x2="1" y1="0" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#132822"/>
+      <stop offset="1" stop-color="#10202d"/>
+    </linearGradient>
+    <linearGradient id="text" x1="0" x2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#f1fbf7"/>
+      <stop offset="1" stop-color="#a9dbc8"/>
+    </linearGradient>
+    <linearGradient id="line" x1="130" y1="111" x2="510" y2="111" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#7ac9ad" stop-opacity=".05"/>
+      <stop offset=".5" stop-color="#7ac9ad" stop-opacity=".8"/>
+      <stop offset="1" stop-color="#7ac9ad" stop-opacity=".05"/>
+    </linearGradient>
+    <pattern id="grid" width="22" height="22" patternUnits="userSpaceOnUse">
+      <circle cx="1" cy="1" r=".75" fill="#a9dbc8" opacity=".15"/>
+    </pattern>
+  </defs>
+  <style>
+    .wordmark { animation: settle 900ms ease-out both; }
+    .rule { stroke-dasharray: 380; animation: trace 1400ms 150ms ease-out both; }
+    @keyframes settle {
+      from { opacity: .65; transform: translateY(5px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    @keyframes trace {
+      from { stroke-dashoffset: 380; }
+      to { stroke-dashoffset: 0; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .wordmark, .rule { animation: none; }
+    }
+  </style>
+  <rect x="1" y="1" width="638" height="134" rx="23" fill="url(#panel)" stroke="#37524f"/>
+  <rect x="16" y="15" width="608" height="106" rx="12" fill="url(#grid)"/>
+  <path class="rule" d="M130 111h380" stroke="url(#line)" stroke-linecap="round"/>
+  <g class="wordmark">
+    <g transform="translate(137 23) scale(.62)">
+      <rect x="9" y="9" width="110" height="110" rx="25" fill="#244b44" stroke="#49776c" stroke-width="2"/>
+      <path d="M33 45h29m-29 13h21m-21 13h14" fill="none" stroke="#b5ecda" stroke-width="6" stroke-linecap="round"/>
+      <circle cx="76" cy="68" r="18" fill="none" stroke="#fff" stroke-width="7"/>
+      <path d="m89 81 13 13" fill="none" stroke="#fff" stroke-width="7" stroke-linecap="round"/>
+    </g>
+    <text x="237" y="85" fill="url(#text)" font-family="system-ui, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="58" font-weight="750" letter-spacing="-2">DevAtlas</text>
+  </g>
+</svg>
