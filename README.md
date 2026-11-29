@@ -142,6 +142,8 @@ devatlas backup preview ROOT_ID LOGICAL_ROOT_ID --snapshot SNAPSHOT_ID --file sr
 
 The initial selection is empty. Snapshot selection includes relative locations and workspace metadata. File contents enter a selection only through `--file` or the file chooser. The preview runs locally and returns a digest that changes if a selected version changes.
 
+After pairing devices, use `devatlas backup seal ROOT LOGICAL_ROOT COLLECTION SNAPSHOT --approve DIGEST` to write the approved snapshot as an encrypted envelope. On the receiving device, select its enrolled destination root and pass the envelope on standard input to `devatlas backup recover ROOT LOGICAL_ROOT COLLECTION`. The command verifies the signed version, checks the recovery quota, and returns the imported snapshot ID for `devatlas restore plan SNAPSHOT_ID`. Preview and approve the normal restore plan before applying it. Git restores require the saved commit in the destination clone.
+
 ### Developer Pro account
 
 Configure the public OpenID client, service origin, approved OAuth scope, and registered callback port with `devatlas account configure ISSUER CLIENT_ID PORT SERVICE SCOPE`. Use `http://localhost:PORT/oauth/callback` as the registered redirect URI. Native GTK Settings and `devatlas account sign-in` open the system browser. The refresh token is stored in Secret Service.

@@ -198,6 +198,22 @@ pub(super) fn valid_oid(oid: &str) -> bool {
     matches!(oid.len(), 40 | 64) && oid.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
+fn require_commit(repository: &Repository, oid: &str) -> io::Result<()> {
+    if !valid_oid(oid) {
+        return Err(store::error("invalid saved Git object ID"));
+    }
+    let found = tools::bounded(repository.command().args(["cat-file", "-t", oid]), 3, 128)?;
+    if !found.status.success() || found.bytes != b"commit\n" {
+        return Err(store::error("saved commit is unavailable locally"));
+    }
+    Ok(())
+}
+
+pub(super) fn verify_commit(root: &Root, saved: &Revision) -> io::Result<()> {
+    let repository = Repository::find(root, &saved.worktree)?;
+    require_commit(&repository, &saved.oid)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Checkout {
     pub source: Revision,
@@ -220,17 +236,7 @@ pub(super) fn preflight(
     if current.common_id != saved.common_id || current.worktree != saved.worktree {
         return Err(store::error("saved repository identity no longer matches"));
     }
-    if !valid_oid(&saved.oid) {
-        return Err(store::error("invalid saved Git object ID"));
-    }
-    let found = tools::bounded(
-        repository.command().args(["cat-file", "-t", &saved.oid]),
-        3,
-        128,
-    )?;
-    if !found.status.success() || found.bytes != b"commit\n" {
-        return Err(store::error("saved commit is unavailable locally"));
-    }
+    require_commit(&repository, &saved.oid)?;
     let (destination, parent, reuse) = if let Some(target) = fresh {
         store::allowed(&dir, target, true)?;
         if target == "." {

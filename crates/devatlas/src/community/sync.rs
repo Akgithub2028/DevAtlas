@@ -230,6 +230,45 @@ fn description(device: &Device) -> io::Result<serde_json::Value> {
     )
 }
 
+pub(super) fn seal_bytes(
+    locations: &Locations,
+    collection: &str,
+    object: &str,
+    revision: &str,
+    parent: Option<&str>,
+    bytes: &[u8],
+) -> io::Result<EncryptedObject> {
+    let history = History::load(locations, collection)?;
+    let device = load_device(locations)?;
+    let head = history.head();
+    let key = head.unwrap(&device)?;
+    let header = ObjectHeader {
+        collection: collection.into(),
+        epoch: head.body.epoch,
+        origin: device.public.id()?,
+        object: object.into(),
+        revision: revision.into(),
+        parent: parent.map(str::to_owned),
+    };
+    EncryptedObject::encrypt(&device, head, &key, header, bytes)
+}
+
+pub(super) fn open_bytes(
+    locations: &Locations,
+    collection: &str,
+    object: &EncryptedObject,
+) -> io::Result<Vec<u8>> {
+    let history = History::load(locations, collection)?;
+    let device = load_device(locations)?;
+    let epoch = history
+        .epochs
+        .iter()
+        .find(|epoch| epoch.body.epoch == object.header.epoch)
+        .ok_or_else(|| store::error("encrypted object belongs to an untrusted epoch"))?;
+    let key = epoch.unwrap(&device)?;
+    object.decrypt(epoch, &key)
+}
+
 pub(super) fn command(locations: &Locations, args: Vec<OsString>) -> io::Result<()> {
     locations.prepare()?;
     let _lock = store::lock(&locations.state.join("sync.lock"))?;
@@ -273,23 +312,12 @@ pub(super) fn command(locations: &Locations, args: Vec<OsString>) -> io::Result<
             store::print(&serde_json::json!({"collection": history.head().body.collection, "epoch": history.head().body.epoch}))
         }
         ["seal", collection, object, revision, parent @ ..] if parent.len() <= 1 => {
-            let history = History::load(locations, collection)?;
-            let device = load_device(locations)?;
-            let head = history.head();
-            let key = head.unwrap(&device)?;
-            let header = ObjectHeader { collection: (*collection).into(), epoch: head.body.epoch, origin: device.public.id()?,
-                object: (*object).into(), revision: (*revision).into(), parent: parent.first().map(|value| (*value).into()) };
             let bytes = bounded(io::stdin().lock(), MAX_OBJECT)?;
-            store::print(&EncryptedObject::encrypt(&device, head, &key, header, &bytes)?)
+            store::print(&seal_bytes(locations, collection, object, revision, parent.first().copied(), &bytes)?)
         }
         ["open", collection] => {
-            let history = History::load(locations, collection)?;
-            let device = load_device(locations)?;
             let object: EncryptedObject = read(io::stdin().lock(), MAX_SEALED)?;
-            let epoch = history.epochs.iter().find(|epoch| epoch.body.epoch == object.header.epoch)
-                .ok_or_else(|| store::error("encrypted object belongs to an untrusted epoch"))?;
-            let key = epoch.unwrap(&device)?;
-            io::stdout().lock().write_all(&object.decrypt(epoch, &key)?)
+            io::stdout().lock().write_all(&open_bytes(locations, collection, &object)?)
         }
         ["recovery", "export", destination] => {
             let device = load_device(locations)?;

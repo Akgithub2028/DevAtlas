@@ -1,11 +1,20 @@
-use super::{runs, store, workspace::Snapshot};
-use crate::{ipc::Locations, sqlite::Db};
+use super::{
+    runs, store, sync,
+    sync_crypto::EncryptedObject,
+    workspace::{self, Snapshot},
+};
+use crate::{ipc::Locations, linux, sqlite::Db};
 use serde::Serialize;
-use std::{collections::BTreeSet, ffi::OsString, io};
+use std::{
+    collections::BTreeSet,
+    ffi::OsString,
+    io::{self, Read},
+};
 
 const MAX_ITEMS: usize = 32;
 const MAX_OBJECT_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_SELECTION_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_SNAPSHOT_BYTES: usize = 256 * 1024;
 
 #[derive(Serialize)]
 struct Object {
@@ -23,6 +32,36 @@ struct Selection {
     metadata: Vec<Object>,
     explicit_files: Vec<Object>,
     bytes: u64,
+}
+
+fn snapshot_payload(
+    locations: &Locations,
+    db: &Db,
+    root: &str,
+    logical_root: &str,
+    id: &str,
+) -> io::Result<(String, Vec<u8>)> {
+    let mut snapshot = Snapshot::load(locations, db, id)?;
+    if snapshot.root != root {
+        return Err(store::error(
+            "snapshot does not belong to the selected root",
+        ));
+    }
+    // A collection-level root mapping replaces the installation-specific ID.
+    snapshot.root = logical_root.into();
+    let payload = serde_json::to_vec(&snapshot)?;
+    if payload.len() > MAX_SNAPSHOT_BYTES {
+        return Err(store::error(
+            "snapshot exceeds the backup metadata size limit",
+        ));
+    }
+    Ok((snapshot.label, payload))
+}
+
+fn selection_digest(selected: &Selection) -> io::Result<String> {
+    Ok(blake3::hash(&serde_json::to_vec(selected)?)
+        .to_hex()
+        .to_string())
 }
 
 fn selection(
@@ -69,26 +108,12 @@ fn selection(
     if !snapshots.is_empty() {
         let db = Db::open(&locations.data.join("community.sqlite"), false)?;
         for id in snapshots {
-            let mut snapshot = Snapshot::load(locations, &db, id)?;
-            if snapshot.root != root {
-                return Err(store::error(
-                    "snapshot does not belong to the selected root",
-                ));
-            }
-            // The payload uses a collection-level mapping. Machine-specific absolute
-            // root paths and the workspace index never enter a backup selection.
-            snapshot.root = logical_root.into();
-            let payload = serde_json::to_vec(&snapshot)?;
+            let (label, payload) = snapshot_payload(locations, &db, root, logical_root, id)?;
             let bytes = payload.len() as u64;
-            if bytes > 256 * 1024 {
-                return Err(store::error(
-                    "snapshot exceeds the backup metadata size limit",
-                ));
-            }
             plan.bytes += bytes;
             plan.metadata.push(Object {
                 kind: "snapshot_metadata",
-                name: snapshot.label,
+                name: label,
                 snapshot: Some(id.into()),
                 bytes,
                 digest: blake3::hash(&payload).to_hex().to_string(),
@@ -123,6 +148,97 @@ fn selection(
     Ok(plan)
 }
 
+fn seal(
+    locations: &Locations,
+    root: &str,
+    logical_root: &str,
+    collection: &str,
+    id: &str,
+    approval: &str,
+) -> io::Result<()> {
+    let selection = selection(locations, root, logical_root, &["--snapshot", id])?;
+    if selection_digest(&selection)? != approval {
+        return Err(store::error(
+            "backup preview approval is stale or does not match this snapshot",
+        ));
+    }
+    let db = Db::open(&locations.data.join("community.sqlite"), false)?;
+    let (_, payload) = snapshot_payload(locations, &db, root, logical_root, id)?;
+    let payload_digest = blake3::hash(&payload).to_hex();
+    if selection.metadata[0].digest != payload_digest.as_str() {
+        return Err(store::error("snapshot changed after backup preview"));
+    }
+    store::print(&sync::seal_bytes(
+        locations,
+        collection,
+        id,
+        &payload_digest[..32],
+        None,
+        &payload,
+    )?)
+}
+
+fn recover(
+    locations: &Locations,
+    root: &str,
+    logical_root: &str,
+    collection: &str,
+    max_bytes: usize,
+) -> io::Result<()> {
+    if !store::id(logical_root) || max_bytes == 0 || max_bytes > MAX_SNAPSHOT_BYTES {
+        return Err(store::error("invalid recovery root mapping or quota"));
+    }
+    locations.prepare()?;
+    let enrolled = store::root(locations, root)?;
+    enrolled.open()?;
+    const RESERVE: u64 = 2_000_000_000;
+    if linux::space(&locations.data).min(linux::space(&enrolled.path))
+        < RESERVE + (max_bytes * 4) as u64
+    {
+        return Err(store::error(
+            "insufficient free space for verified snapshot recovery",
+        ));
+    }
+    let mut packet = Vec::new();
+    let limit = (max_bytes + 16).div_ceil(3) * 4 + 8192;
+    io::stdin()
+        .lock()
+        .take(limit as u64 + 1)
+        .read_to_end(&mut packet)?;
+    if packet.len() > limit {
+        return Err(store::error(
+            "encrypted snapshot exceeds the recovery quota",
+        ));
+    }
+    let object: EncryptedObject = serde_json::from_slice(&packet)?;
+    let payload = sync::open_bytes(locations, collection, &object)?;
+    if payload.len() > max_bytes {
+        return Err(store::error("verified snapshot exceeds the recovery quota"));
+    }
+    let snapshot: Snapshot = serde_json::from_slice(&payload)?;
+    let revision = blake3::hash(&payload).to_hex();
+    if snapshot.root != logical_root
+        || snapshot.id != object.header.object
+        || revision[..32] != object.header.revision
+    {
+        return Err(store::error(
+            "snapshot does not match the approved mapping or authenticated version",
+        ));
+    }
+    let binding = serde_json::to_vec(&(
+        "DevAtlas recovered snapshot v1",
+        collection,
+        root,
+        snapshot.id.as_str(),
+        &object.header.revision,
+    ))?;
+    let id = blake3::hash(&binding).to_hex();
+    let stored = workspace::recover(locations, root, &id[..32], snapshot)?;
+    store::print(
+        &serde_json::json!({"snapshot": stored, "collection": collection, "revision": object.header.revision}),
+    )
+}
+
 pub(super) fn command(locations: &Locations, args: Vec<OsString>) -> io::Result<()> {
     let args = args
         .iter()
@@ -131,12 +247,16 @@ pub(super) fn command(locations: &Locations, args: Vec<OsString>) -> io::Result<
                 .ok_or_else(|| store::error("invalid backup preview argument"))
         })
         .collect::<io::Result<Vec<_>>>()?;
-    let ["preview", root, logical_root, items @ ..] = args.as_slice() else {
-        return Err(store::error("usage: devatlas backup preview ROOT LOGICAL_ROOT [--snapshot ID] [--file RELATIVE_PATH] ..."));
-    };
-    let selected = selection(locations, root, logical_root, items)?;
-    let digest = blake3::hash(&serde_json::to_vec(&selected)?)
-        .to_hex()
-        .to_string();
-    store::print(&serde_json::json!({"selection": selected, "selection_digest": digest}))
+    match args.as_slice() {
+        ["preview", root, logical_root, items @ ..] => {
+            let selected = selection(locations, root, logical_root, items)?;
+            let digest = selection_digest(&selected)?;
+            store::print(&serde_json::json!({"selection": selected, "selection_digest": digest}))
+        }
+        ["seal", root, logical_root, collection, id, "--approve", approval] => seal(locations, root, logical_root, collection, id, approval),
+        ["recover", root, logical_root, collection] => recover(locations, root, logical_root, collection, MAX_SNAPSHOT_BYTES),
+        ["recover", root, logical_root, collection, "--max-bytes", limit] => recover(locations, root, logical_root, collection,
+            limit.parse().map_err(|_| store::error("invalid recovery quota"))?),
+        _ => Err(store::error("usage: devatlas backup preview ROOT LOGICAL_ROOT [--snapshot ID] [--file RELATIVE_PATH] | seal ROOT LOGICAL_ROOT COLLECTION SNAPSHOT --approve DIGEST | recover ROOT LOGICAL_ROOT COLLECTION [--max-bytes N]")),
+    }
 }

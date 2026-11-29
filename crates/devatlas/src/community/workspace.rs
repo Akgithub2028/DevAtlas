@@ -53,7 +53,7 @@ fn label(value: &str) -> bool {
 }
 
 impl Snapshot {
-    fn validate(&mut self, dir: &File) -> io::Result<()> {
+    pub(super) fn validate(&mut self, dir: &File) -> io::Result<()> {
         if self.schema > 1 || !label(&self.label) || self.environment.len() > 48 {
             return Err(store::error("unsupported snapshot schema or field bounds"));
         }
@@ -109,6 +109,46 @@ impl Snapshot {
         snapshot.validate(&dir)?;
         Ok(snapshot)
     }
+}
+
+pub(super) fn recover(
+    locations: &Locations,
+    root: &str,
+    id: &str,
+    mut snapshot: Snapshot,
+) -> io::Result<Snapshot> {
+    let enrolled = store::root(locations, root)?;
+    let dir = enrolled.open()?;
+    snapshot.validate(&dir)?;
+    if let Some(saved) = &mut snapshot.repository {
+        let local = repository::Repository::find(&enrolled, &saved.worktree)?.revision()?;
+        if local.worktree != saved.worktree {
+            return Err(store::error(
+                "recovered Git workspace does not match the mapped folder",
+            ));
+        }
+        saved.common_id = local.common_id;
+        repository::verify_commit(&enrolled, saved)?;
+    }
+    snapshot.root = root.into();
+    snapshot.id = id.into();
+    let db = store::open(locations)?;
+    let data = serde_json::to_vec(&snapshot)?;
+    db.transaction(|| {
+        let existing = db.scalar(
+            "SELECT count(*) FROM records WHERE id=? AND root=? AND kind=?",
+            &[
+                crate::sqlite::Value::Text(id),
+                crate::sqlite::Value::Text(root),
+                crate::sqlite::Value::Text(KIND),
+            ],
+        )?;
+        if existing == 0 {
+            store::insert_row(&db, KIND, root, id, &data)?;
+        }
+        Ok(())
+    })?;
+    Snapshot::load(locations, &db, id)
 }
 
 fn capture(locations: &Locations, db: &Db, root: &str, label: &str, cwd: &str) -> io::Result<()> {
