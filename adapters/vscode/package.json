@@ -1,0 +1,16 @@
+{
+  "name": "devatlas-workspace",
+  "displayName": "DevAtlas Workspace",
+  "description": "Export and reopen approved workspace tabs and available selections.",
+  "version": "0.3.0",
+  "publisher": "devatlas-local",
+  "engines": {"vscode": "^1.90.0"},
+  "main": "./extension.js",
+  "capabilities": {"untrustedWorkspaces": {"supported": false}},
+  "contributes": {
+    "commands": [
+      {"command": "devatlas.exportLayout", "title": "DevAtlas: Export Editor Layout"},
+      {"command": "devatlas.openLayout", "title": "DevAtlas: Reopen Editor Layout"}
+    ]
+  }
+}

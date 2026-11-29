@@ -1,4 +1,4 @@
-use super::{repository, runs, store};
+use super::{editor, repository, runs, store};
 use crate::{catalog, ipc::Locations, sqlite::Db};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -22,6 +22,8 @@ pub(super) struct Snapshot {
     pub repository: Option<repository::Revision>,
     #[serde(default)]
     pub environment: Vec<Environment>,
+    #[serde(default)]
+    pub editor: Option<editor::Layout>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -81,6 +83,9 @@ impl Snapshot {
                 return Err(store::error("invalid snapshot repository evidence"));
             }
         }
+        if let Some(editor) = &self.editor {
+            editor.validate(dir)?;
+        }
         Ok(())
     }
 
@@ -124,6 +129,7 @@ fn capture(locations: &Locations, db: &Db, root: &str, label: &str, cwd: &str) -
         cwd: cwd.into(),
         repository,
         environment,
+        editor: None,
     };
     snapshot.validate(&dir)?;
     snapshot.save(db)?;
@@ -163,6 +169,18 @@ pub(super) fn command(locations: &Locations, args: Vec<OsString>) -> io::Result<
             let root = store::root(locations, &snapshot.root)?;
             let revision = snapshot.repository.ok_or_else(|| store::error("snapshot has no Git evidence"))?;
             store::print(&repository::preflight(&root, &revision, fresh.first().copied())?)
+        }
+        ["attach-editor", id] => {
+            let mut snapshot = Snapshot::load(locations, &db, id)?;
+            let mut bytes = Vec::new();
+            io::stdin().take(64 * 1024 + 1).read_to_end(&mut bytes)?;
+            if bytes.len() > 64 * 1024 { return Err(store::error("editor layout exceeds size limit")); }
+            snapshot.editor = Some(serde_json::from_slice(&bytes)?);
+            snapshot.validate(&store::root(locations, &snapshot.root)?.open()?)?;
+            snapshot.id = catalog::random_id()?;
+            snapshot.created_utc_ms = store::timestamp();
+            snapshot.save(&db)?;
+            store::print(&snapshot)
         }
         ["inspect" | "export", id] => store::print(&Snapshot::load(locations, &db, id)?),
         ["list", root] => {

@@ -1,5 +1,6 @@
 mod artifacts;
 mod capture;
+mod editor;
 mod lineage;
 mod mcp;
 mod repository;

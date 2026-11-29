@@ -20,6 +20,8 @@ struct Plan {
     expires_utc_ms: i64,
     checkout: Option<Checkout>,
     conflict: Option<String>,
+    #[serde(default)]
+    editor: bool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -34,6 +36,8 @@ struct Journal {
     state: State,
     created_identity: Option<(u64, u64)>,
     updated_utc_ms: i64,
+    #[serde(default)]
+    editor: Option<State>,
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -53,7 +57,13 @@ fn digest(value: &impl Serialize) -> io::Result<String> {
         .to_string())
 }
 
-fn preview(locations: &Locations, db: &Db, id: &str, fresh: Option<&str>) -> io::Result<()> {
+fn preview(
+    locations: &Locations,
+    db: &Db,
+    id: &str,
+    fresh: Option<&str>,
+    editor: bool,
+) -> io::Result<()> {
     let snapshot = Snapshot::load(locations, db, id)?;
     let root = store::root(locations, &snapshot.root)?;
     let preflight = snapshot
@@ -61,6 +71,16 @@ fn preview(locations: &Locations, db: &Db, id: &str, fresh: Option<&str>) -> io:
         .as_ref()
         .ok_or_else(|| store::error("snapshot has no Git revision"))
         .and_then(|saved| repository::preflight(&root, saved, fresh));
+    let preflight = preflight.and_then(|checkout| {
+        if editor {
+            snapshot
+                .editor
+                .as_ref()
+                .ok_or_else(|| store::error("snapshot has no editor layout"))?
+                .preflight(&root, &checkout)?;
+        }
+        Ok(checkout)
+    });
     let (checkout, conflict) = match preflight {
         Ok(checkout) => (Some(checkout), None),
         Err(err) => (None, Some(err.to_string())),
@@ -74,6 +94,7 @@ fn preview(locations: &Locations, db: &Db, id: &str, fresh: Option<&str>) -> io:
         expires_utc_ms: store::timestamp() + TTL_MS,
         checkout,
         conflict,
+        editor,
     };
     let restore = Restore {
         hash: digest(&plan)?,
@@ -82,6 +103,7 @@ fn preview(locations: &Locations, db: &Db, id: &str, fresh: Option<&str>) -> io:
             state: State::Planned,
             created_identity: None,
             updated_utc_ms: store::timestamp(),
+            editor: editor.then_some(State::Planned),
         },
     };
     store::insert(db, KIND, &root.id, &restore.plan.id, &restore)?;
@@ -171,6 +193,20 @@ fn apply(locations: &Locations, db: &Db, id: &str, approval: &str) -> io::Result
         restore.journal.created_identity = Some((metadata.dev(), metadata.ino()));
     }
     transition(db, &mut restore, State::Success)?;
+    if restore.plan.editor {
+        restore.journal.editor = Some(State::Started);
+        store::replace(db, KIND, id, &restore)?;
+        let layout = snapshot
+            .editor
+            .as_ref()
+            .ok_or_else(|| store::error("editor layout is unavailable"))?;
+        restore.journal.editor = Some(if layout.open(&root, &checkout).is_ok() {
+            State::Success
+        } else {
+            State::NeedsReview
+        });
+        store::replace(db, KIND, id, &restore)?;
+    }
     store::print(&restore)
 }
 
@@ -260,8 +296,10 @@ pub(super) fn command(locations: &Locations, args: Vec<OsString>) -> io::Result<
         .collect::<io::Result<Vec<_>>>()?;
     let db = store::open(locations)?;
     match values.as_slice() {
-        ["plan", id] => preview(locations, &db, id, None),
-        ["plan", id, "--fresh", path] => preview(locations, &db, id, Some(path)),
+        ["plan", id] => preview(locations, &db, id, None, false),
+        ["plan", id, "--editor"] => preview(locations, &db, id, None, true),
+        ["plan", id, "--fresh", path] => preview(locations, &db, id, Some(path), false),
+        ["plan", id, "--fresh", path, "--editor"] => preview(locations, &db, id, Some(path), true),
         ["apply", id, "--approve", hash] => apply(locations, &db, id, hash),
         ["rollback", id, "--approve", hash] => rollback(locations, &db, id, hash),
         ["inspect", id] => {
