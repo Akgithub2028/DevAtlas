@@ -37,9 +37,10 @@ devatlas search --hybrid 'why did half precision inference fail'
 devatlas search --semantic 'kind:image screenshot of a terminal error'
 devatlas search --image-example /approved/workspace/screenshot.png 'kind:video'
 devatlas preview HIT_ID
+devatlas analyze-media HIT_ID --start-ms 63000 --end-ms 69000
 ```
 
-Result JSON includes source lines, config keys, notebook cells, PDF pages, OCR boxes, media intervals, or Git OIDs when available. `import:` shows resolved, ambiguous, and unresolved static imports. Notebook output text requires `roots add --notebook-outputs`. Git history accepts `--workspace` and `--root`. For a linked worktree, approve its common metadata directory with `roots git-metadata ROOT_ID /absolute/path/to/.git`. Pass `off` to revoke the metadata grant. Use `repo:` for a worktree path relative to its root, and `roots git-history ROOT_ID LIMIT` to request deeper bounded history.
+Result JSON includes source lines, config keys, notebook cells, PDF pages, OCR boxes, media intervals, or Git OIDs when available. `import:` shows resolved, ambiguous, and unresolved static imports. Notebook output text requires `roots add --notebook-outputs`. Git history accepts `--workspace` and `--root`. For a linked worktree, approve its common metadata directory with `roots git-metadata ROOT_ID /absolute/path/to/.git`. Pass `off` to revoke the metadata grant. Use `repo:` for a worktree path relative to its root, and `roots git-history ROOT_ID LIMIT` to request deeper bounded history. For an approved source file, `devatlas lsp-import SOURCE DOCUMENT_SYMBOLS_JSON` accepts a `DocumentSymbol[]` response from a trusted LSP client. It validates the UTF-16 positions against the source revision. Go modules resolve across approved roots in the same workspace.
 
 ### CPU packs
 
@@ -47,7 +48,7 @@ Result JSON includes source lines, config keys, notebook cells, PDF pages, OCR b
 
 MiniLM and CLIP use the ONNX Runtime CPU provider. Install the Python runtime packages into `${XDG_DATA_HOME:-$HOME/.local/share}/devatlas/cpu-runtime` or set `DEVATLAS_ONNX_RUNTIME` to an absolute directory containing them. The tested Python 3.12 stack uses ONNX Runtime 1.27.0, tokenizers 0.22.2, NumPy 1.26.4, and Pillow 10.2. `devatlas models probe minilm 'check the text encoder'` checks that the local runtime can load the pack. Whisper requires a CPU build of `whisper-cli` v1.8.2. Place it at `/usr/lib/devatlas/whisper-cli` or set `DEVATLAS_WHISPER_CLI` to its absolute path. OCR uses Tesseract English data from the installed OCR pack or the host Tesseract installation.
 
-PDF and FFmpeg extraction, OCR, Git, and the CPU workers use Landlock ABI 3 or newer and seccomp. They receive bounded inputs and have a zero-byte writable scratch budget. Extraction runs below the filesystem indexing loop. Media enrichment starts with the first 60 seconds, and status reports partial coverage. `devatlas enrichment pause` and `resume` control background work. Battery policy pauses enrichment by default while discharging. `battery-on` opts in, and `battery-auto` restores automatic behavior.
+PDF and FFmpeg extraction, OCR, Git, and the CPU workers use Landlock ABI 3 or newer and seccomp. They receive bounded inputs and have a zero-byte writable scratch budget. Extraction runs below the filesystem indexing loop. Media enrichment starts with the first 60 seconds. Use `analyze-media` to queue a later interval. The JSON from `devatlas hit HIT_ID` lists analyzed time ranges and their subtitle, ASR, or gap coverage. `devatlas enrichment pause` and `resume` control background work. Battery policy pauses enrichment by default while discharging. `battery-on` opts in, and `battery-auto` restores automatic behavior.
 
 ### Desktop packages
 
