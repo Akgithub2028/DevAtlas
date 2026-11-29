@@ -31,16 +31,16 @@ CREATE TABLE IF NOT EXISTS enrichments(
 CREATE INDEX IF NOT EXISTS enrichment_queue ON enrichments(state,id);
 CREATE INDEX IF NOT EXISTS enrichment_bodies ON enrichments(id) WHERE body<>'';
 CREATE TRIGGER IF NOT EXISTS enrich_new AFTER INSERT ON files
-WHEN new.kind IN ('pdf','image','audio','video') BEGIN
+WHEN new.kind IN ('pdf','image','audio','video','notebook') BEGIN
     INSERT INTO enrichments(id,rev) VALUES(new.id,new.rev);
 END;
 CREATE TRIGGER IF NOT EXISTS enrich_changed AFTER UPDATE OF rev ON files
 WHEN new.rev<>old.rev BEGIN
     DELETE FROM enrichments WHERE id=new.id;
-    INSERT INTO enrichments(id,rev) SELECT new.id,new.rev WHERE new.kind IN ('pdf','image','audio','video');
+    INSERT INTO enrichments(id,rev) SELECT new.id,new.rev WHERE new.kind IN ('pdf','image','audio','video','notebook');
 END;
 INSERT OR IGNORE INTO enrichments(id,rev)
-    SELECT id,rev FROM files WHERE kind IN ('pdf','image','audio','video');
+    SELECT id,rev FROM files WHERE kind IN ('pdf','image','audio','video','notebook');
 ";
 
 #[derive(serde::Deserialize, serde::Serialize)]
@@ -83,7 +83,7 @@ impl Job {
             deadline: Instant::now() + Duration::from_secs(22),
             cancelled: &|| cancelled.load(Ordering::Relaxed),
         };
-        let result = extract::run(&self.kind, &input);
+        let result = extract::run(&self.kind, &input, self.root.notebook_outputs);
         if self.open().is_none() {
             return Err(Error::Cancelled);
         }
@@ -176,6 +176,7 @@ impl Enricher {
 
     fn refresh(&mut self, db: &Db) -> Result<()> {
         self.fingerprints = [
+            ("notebook", &[][..]),
             (
                 "pdf",
                 &[

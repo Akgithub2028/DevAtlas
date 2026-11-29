@@ -1,5 +1,6 @@
 """Milestone 2 normal-entry-point fixture and assertions."""
 import argparse
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -55,6 +56,13 @@ def main():
         root.mkdir()
         text_pdf(root / "report.pdf")
         captioned_video(root)
+        (root / "debug.ipynb").write_text(json.dumps({"nbformat": 4, "cells": [
+            {"cell_type": "markdown", "id": "incident-title", "source": ["Observed quartz variance"]},
+            {"cell_type": "code", "source": "calibrated_tensor = 12", "outputs": [
+                {"output_type": "stream", "text": "sensitive output token"},
+                {"output_type": "display_data", "data": {"text/html": "dangerous markup", "image/png": "AAA"}},
+            ]},
+        ]}))
         (root / "broken.pdf").write_bytes(b"invalid")
         atlas = Atlas(base / "service", args.bin_dir, args.pipes)
         with atlas:
@@ -72,6 +80,12 @@ def main():
             caption = eventually(lambda: atlas.json("search", "precision fallback")["hits"])[0]
             assert caption["location"]["kind"] == "media", caption
             assert caption["location"]["start_ms"] == 1250 and caption["location"]["end_ms"] == 2750, caption
+            cell = atlas.json("search", "quartz variance")["hits"][0]
+            assert cell["location"]["cell"] == "incident-title", cell
+            legacy = atlas.json("search", "--literal", "calibrated_tensor")["hits"][0]
+            assert legacy["location"]["cell"].startswith("legacy:1:"), legacy
+            assert not atlas.json("search", "sensitive output token")["hits"]
+            assert not atlas.json("search", "dangerous markup")["hits"]
             os.unlink(root / "report.pdf")
             assert atlas.run("resolve", hit["id"], check=False).returncode
             atlas.json("roots", "remove", root_id)

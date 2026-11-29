@@ -38,6 +38,7 @@ message Request {
   bool fold = 13;
   bool poll = 14;
   uint64 deadline_ms = 15;
+  bool notebook_outputs = 16;
 }
 
 message Hit {
@@ -83,6 +84,7 @@ message RootInfo {
   uint64 watched = 6;
   uint64 last_reconciled = 7;
   bool poll = 8;
+  bool notebook_outputs = 9;
 }
 
 message Response {

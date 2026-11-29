@@ -4,6 +4,7 @@ mod extract;
 pub mod ipc;
 pub mod linux;
 mod media;
+mod notebook;
 pub mod policy;
 mod projection;
 pub mod search;

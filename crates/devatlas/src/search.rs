@@ -41,6 +41,7 @@ pub fn root_info(root: Root) -> ipc::RootInfo {
         watched: root.watched as u64,
         last_reconciled: root.last_scan as u64,
         poll: root.poll,
+        notebook_outputs: root.notebook_outputs,
     }
 }
 

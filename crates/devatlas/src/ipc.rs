@@ -199,7 +199,7 @@ macro_rules! message {
 message!(Request,
     1 => major: int, 2 => minor: int, 3 => id: int, 4 => op: int, 5 => workspace: text,
     6 => query: text, 7 => path: bytes, 8 => root: text, 9 => hit: text, 10 => limit: int,
-    11 => cursor: text, 12 => mode: int, 13 => fold: flag, 14 => poll: flag, 15 => deadline_ms: int,
+    11 => cursor: text, 12 => mode: int, 13 => fold: flag, 14 => poll: flag, 15 => deadline_ms: int, 16 => notebook_outputs: flag,
 );
 message!(Hit,
     1 => id: text, 2 => root: text, 3 => workspace: text, 4 => path: bytes, 5 => kind: text,
@@ -215,7 +215,7 @@ message!(Location,
 );
 message!(RootInfo,
     1 => id: text, 2 => workspace: text, 3 => path: bytes, 4 => coverage: text,
-    5 => job: text, 6 => watched: int, 7 => last_reconciled: int, 8 => poll: flag,
+    5 => job: text, 6 => watched: int, 7 => last_reconciled: int, 8 => poll: flag, 9 => notebook_outputs: flag,
 );
 message!(Response,
     1 => major: int, 2 => minor: int, 3 => id: int, 4 => error: text, 5 => message: text,

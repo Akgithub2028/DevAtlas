@@ -126,6 +126,9 @@ fn run() -> Result<(), String> {
                 request.root = next()?
             }
             Some("--poll") if request.op == ipc::ADD_ROOT => request.poll = true,
+            Some("--notebook-outputs") if request.op == ipc::ADD_ROOT => {
+                request.notebook_outputs = true
+            }
             Some("--wait") if request.op == ipc::SCAN => wait = true,
             Some("--literal" | "--regex") if request.op == ipc::SEARCH => {
                 if request.mode != ipc::LEXICAL {
@@ -348,7 +351,7 @@ fn print_response(response: &Response, op: u64, json: bool) {
                 serde_json::json!({
                     "id": r.id, "workspace": r.workspace, "path": String::from_utf8_lossy(&r.path),
                     "path_bytes": linux::hex(&r.path), "coverage": r.coverage, "job": r.job,
-                    "watched": r.watched, "last_reconciled": r.last_reconciled, "poll": r.poll,
+                    "watched": r.watched, "last_reconciled": r.last_reconciled, "poll": r.poll, "notebook_outputs": r.notebook_outputs,
                 })
             })
             .collect();

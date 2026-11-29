@@ -94,6 +94,7 @@ pub struct Root {
     pub ino: i64,
     pub birth: i64,
     pub poll: bool,
+    pub notebook_outputs: bool,
     pub generation: i64,
     pub last_scan: i64,
     pub coverage: String,
@@ -153,7 +154,7 @@ impl Storage {
     pub(crate) fn writer(&self) -> Result<Db> {
         let db = Db::open(&self.dir.join("catalog.sqlite"), true)?;
         let version = db.scalar("PRAGMA user_version", &[])?;
-        if version > 4 {
+        if version > 5 {
             return Err(Error(17));
         }
         db.exec(
@@ -166,10 +167,11 @@ impl Storage {
                 db.exec("ALTER TABLE revisions ADD COLUMN hash_algorithm TEXT NOT NULL DEFAULT 'sha256';
                          PRAGMA user_version=2")?;
             }
-            if version < 4 {
+            if version < 5 {
+                db.exec("ALTER TABLE roots ADD COLUMN notebook_outputs INTEGER NOT NULL DEFAULT 0")?;
                 db.exec("DROP TRIGGER IF EXISTS enrich_new; DROP TRIGGER IF EXISTS enrich_changed")?;
                 db.exec(crate::enrichment::SCHEMA)?;
-                db.exec("PRAGMA user_version=4")?;
+                db.exec("PRAGMA user_version=5")?;
             }
             Ok(())
         })?;
@@ -188,7 +190,7 @@ impl Storage {
 pub(crate) fn roots(db: &Db) -> Result<Vec<Root>> {
     let mut stmt = db.prepare(
         "SELECT r.id,r.workspace,r.path,r.dev,r.ino,r.birth,r.poll,r.scan_gen,
-        r.last_scan,r.coverage,r.watched,coalesce(j.state,'queued') FROM roots r
+        r.last_scan,r.coverage,r.watched,coalesce(j.state,'queued'),r.notebook_outputs FROM roots r
         LEFT JOIN jobs j ON r.id=j.root ORDER BY r.id LIMIT 64",
     )?;
     let mut out = Vec::new();
@@ -206,6 +208,7 @@ pub(crate) fn roots(db: &Db) -> Result<Vec<Root>> {
             coverage: stmt.text(9),
             watched: stmt.int(10),
             job: stmt.text(11),
+            notebook_outputs: stmt.int(12) != 0,
         });
     }
     Ok(out)
@@ -219,7 +222,7 @@ pub(crate) fn add_root(db: &Db, root: &Root) -> Result<()> {
             &[Text(&root.workspace), Text(&workspace_id)],
         )?;
         db.run(
-            "INSERT INTO roots(id,workspace,path,dev,ino,birth,poll) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+            "INSERT INTO roots(id,workspace,path,dev,ino,birth,poll,notebook_outputs) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
             &[
                 Text(&root.id),
                 Text(&root.workspace),
@@ -228,6 +231,7 @@ pub(crate) fn add_root(db: &Db, root: &Root) -> Result<()> {
                 Int(root.ino),
                 Int(root.birth),
                 Int(root.poll as i64),
+                Int(root.notebook_outputs as i64),
             ],
         )?;
         db.run(

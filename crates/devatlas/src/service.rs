@@ -511,6 +511,7 @@ impl Engine {
                     ino: meta.ino() as i64,
                     birth: linux::birth(&fd),
                     poll: request.poll,
+                    notebook_outputs: request.notebook_outputs,
                     generation: 0,
                     last_scan: 0,
                     coverage: "pending".into(),
