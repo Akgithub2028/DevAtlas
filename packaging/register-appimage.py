@@ -36,6 +36,9 @@ def main():
     share = args.appdir / "usr/share"
     service = args.appdir / "usr/lib/systemd/user/devatlas.service"
     extension = share / "nautilus-python/extensions/devatlas.py"
+    provider_path = Path(f"gnome-shell/search-providers/{identifier}.search-provider.ini")
+    provider = (share / provider_path).read_text()
+    legacy_provider = data / provider_path
     launcher = quote(image, "desktop")
     dbus = quote(image, "dbus")
     systemd = quote(image, "systemd")
@@ -44,8 +47,7 @@ def main():
             (share / f"applications/{identifier}.desktop").read_text().replace(
                 "Exec=/usr/lib/devatlas/devatlas-desktop", f"Exec={launcher}"
             ),
-        data / f"gnome-shell/search-providers/{identifier}.search-provider.ini":
-            (share / f"gnome-shell/search-providers/{identifier}.search-provider.ini").read_text(),
+        data / "devatlas-desktop" / provider_path: provider,
         data / f"dbus-1/services/{identifier}.SearchProvider.service":
             (share / f"dbus-1/services/{identifier}.SearchProvider.service").read_text().replace(
                 "/usr/lib/devatlas/devatlas-session-service", f"{dbus} --session-service"
@@ -79,6 +81,8 @@ def main():
         for path, content in files.items():
             if path.is_file() and path.read_text() == content:
                 path.unlink()
+    if legacy_provider.is_file() and legacy_provider.read_text() == provider:
+        legacy_provider.unlink()
     subprocess.run(["systemctl", "--user", "daemon-reload"], check=False)
 
 

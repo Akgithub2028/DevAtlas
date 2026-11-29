@@ -60,7 +60,7 @@ PDF and FFmpeg extraction, OCR, Git, and the CPU workers use Landlock ABI 3 or n
 
 GNOME Overview includes a folder only after you enable it in DevAtlas settings or run `devatlas roots shell ROOT_ID on`. The provider exposes filenames without indexed snippets. Use Ctrl+K inside the app. If the GlobalShortcuts portal is unavailable, configure your desktop's custom shortcut to run `devatlas open-search`.
 
-On GNOME 46, Overview looks for provider descriptors in the session's `XDG_DATA_DIRS`. For an AppImage registration, include your `XDG_DATA_HOME` (normally `$HOME/.local/share`) in that list for the GNOME session and preserve its existing system directories. The Debian package installs its descriptor in `/usr/share`.
+On GNOME 46, Overview looks for provider descriptors in the session's `XDG_DATA_DIRS`. For an AppImage registration, include `${XDG_DATA_HOME:-$HOME/.local/share}/devatlas-desktop` in that list when starting GNOME and preserve its existing system directories. This directory contains only the Overview descriptor. The Debian package installs its descriptor in `/usr/share`.
 
 The package builders are `packaging/build-deb.sh`, `packaging/build-appimage.sh`, and `packaging/build-flatpak.sh`. The AppImage builder expects `APPIMAGETOOL` and `APPIMAGE_RUNTIME`. The repository also includes a Flatpak manifest and a manual CI workflow for package builds. Uninstalling the application preserves its local catalog. To delete the catalog, model packs, and settings, stop the daemon and run `devatlas data delete --yes`. Catalog upgrades retain approved roots. Older binaries refuse to open a newer schema.
 

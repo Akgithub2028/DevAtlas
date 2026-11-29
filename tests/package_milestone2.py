@@ -64,9 +64,9 @@ def main():
 
         # Removing binaries and desktop assets leaves the user's data available.
         # Use the newly built package again for the separate deletion action.
-        installed.rename(base / "removed-package")
+        removed = installed.rename(base / "removed-package")
         assert catalog.exists()
-        cli = base / "removed-package/usr/bin/devatlas"
+        cli = removed / "usr/bin/devatlas"
         invoke(cli, "data", "delete", "--yes", env=current.env)
         assert not catalog.exists() and source.is_dir()
 
@@ -74,12 +74,19 @@ def main():
         portable = current.env | {"APPIMAGE_EXTRACT_AND_RUN": "1",
                                   "DBUS_SESSION_BUS_ADDRESS": f"unix:path={base / 'no-session-bus'}"}
         assert invoke(image, "--cli", "--version", env=portable).stdout.startswith("devatlas 0.2.")
+        data = Path(portable["XDG_DATA_HOME"])
+        provider_path = Path("gnome-shell/search-providers/io.github.devatlas.DevAtlas.search-provider.ini")
+        legacy_provider = data / provider_path
+        legacy_provider.parent.mkdir(parents=True)
+        legacy_provider.write_text((removed / "usr/share" / provider_path).read_text())
         invoke(image, "--register", env=portable)
-        entry = Path(portable["XDG_DATA_HOME"]) / "applications/io.github.devatlas.DevAtlas.desktop"
+        provider = data / "devatlas-desktop" / provider_path
+        assert provider.is_file() and not legacy_provider.exists()
+        entry = data / "applications/io.github.devatlas.DevAtlas.desktop"
         assert entry.is_file()
         invoke("desktop-file-validate", entry)
         invoke(image, "--unregister", env=portable)
-        assert not entry.exists()
+        assert not entry.exists() and not provider.exists()
     print("Verified Debian contents, indexed-root upgrade, blocked downgrade, explicit data deletion and AppImage registration.")
 
 
