@@ -6,3 +6,4 @@ mod projection;
 pub mod search;
 pub mod service;
 mod sqlite;
+mod worker;
