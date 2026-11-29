@@ -1,0 +1,24 @@
+app-id: io.github.devatlas.DevAtlas.Sandbox
+runtime: org.gnome.Platform
+runtime-version: '50'
+sdk: org.gnome.Sdk
+command: devatlas-desktop
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --talk-name=io.github.devatlas.DevAtlas.Host
+modules:
+  - name: devatlas-desktop
+    buildsystem: simple
+    build-commands:
+      - sh staging/stage-flatpak.sh /app
+    sources:
+      - type: dir
+        path: ../../desktop
+        dest: desktop
+        skip:
+          - nautilus
+      - type: file
+        path: ../stage-flatpak.sh
+        dest: staging

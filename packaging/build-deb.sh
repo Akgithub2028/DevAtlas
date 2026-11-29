@@ -8,10 +8,7 @@ version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' crates/devatlas/Cargo.toml)
 stage=$(mktemp -d)
 chmod 0755 "$stage"
 trap 'rm -rf "$stage"' EXIT HUP INT TERM
-install -D -m755 "$target_dir/release/devatlas" "$stage/usr/bin/devatlas"
-install -D -m755 "$target_dir/release/devatlasd" "$stage/usr/bin/devatlasd"
-install -D -m644 packaging/devatlas.service "$stage/usr/lib/systemd/user/devatlas.service"
-install -D -m644 proto/devatlas/v1/atlas.proto "$stage/usr/share/devatlas/atlas.proto"
+packaging/stage-native.sh "$stage" "$target_dir"
 install -D -m644 README.md "$stage/usr/share/doc/devatlas/README.md"
 install -D -m644 packaging/dependencies.md "$stage/usr/share/doc/devatlas/packaging/dependencies.md"
 mkdir -p "$stage/DEBIAN" dist
@@ -22,10 +19,12 @@ Package: devatlas
 Version: $version
 Architecture: $arch
 Maintainer: DevAtlas contributors <devatlas@localhost>
-Depends: libc6 (>= 2.38), libsqlite3-0 (>= 3.43), libgcc-s1
+Depends: libc6 (>= 2.38), libsqlite3-0 (>= 3.43), libgcc-s1, libstdc++6
+Recommends: gjs, gir1.2-gtk-4.0 (>= 4.14), gir1.2-adw-1 (>= 1.5), poppler-utils, ffmpeg, tesseract-ocr, tesseract-ocr-eng
+Suggests: python3-nautilus, xdg-desktop-portal, evince, libgtk-4-media-gstreamer
 Section: utils
 Priority: optional
-Description: Local developer workspace search daemon and CLI
- Scoped Linux filesystem indexing and exact, regular expression and lexical search.
+Description: Local multimodal developer workspace search
+ Scoped Linux indexing, CPU inference, GTK search and GNOME integration.
 CONTROL
 dpkg-deb --root-owner-group --build "$stage" "dist/devatlas_${version}_${arch}.deb"

@@ -1,4 +1,4 @@
-# Milestone 1 dependency inventory
+# DevAtlas dependency inventory
 
 The Cargo lockfile fixes exact versions. The Debian build generates a resolved Linux license inventory and copies notices from the local Cargo cache into the package's documentation directory.
 
@@ -14,3 +14,13 @@ The Cargo lockfile fixes exact versions. The Debian build generates a resolved L
 | systemd | User service lifecycle and resource controls | [systemd licenses](https://github.com/systemd/systemd/tree/main/LICENSES) |
 
 Ubuntu's native packages supply their license notices in `/usr/share/doc`. The package dependencies are glibc, libgcc and SQLite. Fetch the Cargo dependencies with `cargo fetch --locked` before the first offline package build. Packaging the notices also requires Python 3.
+
+| Milestone 2 dependency | Role | License reference |
+| --- | --- | --- |
+| Tree-sitter and its pinned language grammars | Static source parsing and locators | [Tree-sitter license](https://github.com/tree-sitter/tree-sitter/blob/master/LICENSE) |
+| gix | Read-only Git objects and refs in an isolated process | [Gitoxide licenses](https://github.com/GitoxideLabs/gitoxide) |
+| serde and serde_json | Bounded notebook, manifest, and worker payload parsing | [Serde licenses](https://github.com/serde-rs/serde) |
+| SHA-2 and USearch | Model checksum verification and vector projections | [RustCrypto licenses](https://github.com/RustCrypto/hashes), [USearch license](https://github.com/unum-cloud/usearch/blob/main/LICENSE) |
+| Poppler, FFmpeg, Tesseract, GJS, GTK4, libadwaita, and Nautilus Python | Optional host extraction and desktop components | Distro package copyright files |
+| ONNX Runtime, tokenizers, NumPy, Pillow, and whisper.cpp | Optional CPU runtime | [ONNX Runtime license](https://github.com/microsoft/onnxruntime/blob/main/LICENSE), [Tokenizers license](https://github.com/huggingface/tokenizers/blob/main/LICENSE), [NumPy license](https://numpy.org/doc/stable/license.html), [Pillow license](https://github.com/python-pillow/Pillow/blob/main/LICENSE), [whisper.cpp license](https://github.com/ggml-org/whisper.cpp/blob/master/LICENSE) |
+| Model weights, tokenizers, preprocessing, and OCR trained data | Optional artifacts supplied by the operator | [Pinned pack manifest](../models/packs.json) |

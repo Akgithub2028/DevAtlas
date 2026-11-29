@@ -1,0 +1,29 @@
+#!/bin/sh
+set -eu
+appdir=${APPDIR:-$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)}
+export DEVATLAS_CLI="$appdir/usr/bin/devatlas"
+export DEVATLAS_DESKTOP="$appdir/usr/lib/devatlas/devatlas-desktop"
+case "${1:-}" in
+    --cli)
+        shift
+        exec "$appdir/usr/bin/devatlas" "$@"
+        ;;
+    --daemon)
+        shift
+        if [ "$#" -eq 0 ]; then set -- --foreground; fi
+        exec "$appdir/usr/bin/devatlasd" "$@"
+        ;;
+    --register|--unregister)
+        action=install
+        if [ "$1" = --unregister ]; then action=remove; fi
+        : "${APPIMAGE:?Run this action from the AppImage}"
+        exec python3 "$appdir/usr/lib/devatlas/register-appimage.py" "$action" "$APPIMAGE" "$appdir"
+        ;;
+    --session-service)
+        shift
+        exec "$appdir/usr/lib/devatlas/devatlas-session-service" "$@"
+        ;;
+    *)
+        exec "$DEVATLAS_DESKTOP" "$@"
+        ;;
+esac
