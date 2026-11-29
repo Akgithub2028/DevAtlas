@@ -23,10 +23,12 @@ assert provider.get_file_items([file("sftp://example.org/file")]) == []
 assert provider.get_file_items([file("file:///tmp/one"), file("file:///tmp/two")]) == []
 workspace, = provider.get_background_items(file("file:///tmp/source%20tree", True))
 workspace.emit("activate")
-source, = provider.get_file_items([file("file:///tmp/source%20tree/README.md")])
+source, lineage = provider.get_file_items([file("file:///tmp/source%20tree/README.md")])
 source.emit("activate")
+lineage.emit("activate")
 assert calls == [
     ["/usr/bin/devatlas", "open-search", "--workspace", "/tmp/source tree"],
     ["/usr/bin/devatlas", "open-search", "--inspect", "/tmp/source tree/README.md"],
+    ["/usr/bin/devatlas", "open-search", "--lineage", "/tmp/source tree/README.md"],
 ]
 print("Verified Nautilus 46 action dispatch without the daemon and native URI scope.")

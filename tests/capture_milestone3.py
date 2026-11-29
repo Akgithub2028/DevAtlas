@@ -1,6 +1,7 @@
 """Verify private capture using a temporary Secret Service and SQLCipher vault."""
 import argparse
 import json
+import os
 import subprocess
 import tempfile
 from pathlib import Path
@@ -74,6 +75,25 @@ def main():
                 proc.stdin.close()
                 proc.stdout.close()
                 proc.stderr.close()
+            # Age a disposable encrypted record to exercise seven-day expiry.
+            installed = atlas.bin_dir.parent / "lib" / "devatlas" / "sqlcipher"
+            fixture_bin = Path(os.environ.get("DEVATLAS_TEST_TOOL_DIR", "/usr/bin"))
+            cipher_tool = installed if installed.is_file() else fixture_bin / "sqlcipher"
+            adjacent = atlas.bin_dir / "secret-tool"
+            secret_tool = adjacent if adjacent.is_file() else fixture_bin / "secret-tool"
+            if cipher_tool.is_file() and secret_tool.is_file():
+                vault_id = (data / "vault-id").read_text()
+                key = subprocess.check_output(
+                    [secret_tool, "lookup", "application", "io.github.devatlas.DevAtlas", "vault", vault_id],
+                    env=atlas.env, text=True, timeout=10).strip()
+                assert len(key) == 64 and all(char in "0123456789abcdef" for char in key)
+                for file in data.rglob("*"):
+                    if file.is_file():
+                        assert key.encode() not in file.read_bytes(), file
+                cmd = [cipher_tool, "-batch", "-init", "/dev/null", data / "capture.sqlcipher"]
+                sql = f'PRAGMA key = "x\'{key}\'"; UPDATE captures SET utc_ms=1;'
+                subprocess.run(cmd, input=sql, text=True, check=True, capture_output=True, timeout=10)
+                assert not atlas.json("vault", "search", root, "AFTER_RESUME")
             atlas.run("vault", "purge", root, "--yes")
             assert not atlas.json("vault", "search", root, "CUDA_RECORDED_ERROR")
         finally:

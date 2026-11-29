@@ -108,6 +108,9 @@ def exercise_compose(atlas, project, snapshot):
         num = checked(["/usr/bin/docker", "container", "ls", "-a", "-q", "--filter",
                        f"label=com.docker.compose.project={project_id}"]).splitlines()
         assert len(num) == 1
+        conflict = atlas.json("restore", "plan", saved["id"], "--compose")
+        assert "existing containers" in conflict["plan"]["conflict"], conflict
+
         assert atlas.json("restore", "apply", plan_id, "--approve", plan["hash"],
                           "--approve-services")["journal"]["services"] == "success"
     finally:
