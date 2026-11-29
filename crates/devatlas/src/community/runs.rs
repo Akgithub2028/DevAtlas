@@ -1,4 +1,4 @@
-use super::{repository, store, tools};
+use super::{artifacts, repository, store, tools};
 use crate::{catalog, ipc::Locations, linux};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -159,6 +159,7 @@ struct Options {
     inputs: Vec<String>,
     outputs: Vec<String>,
     argv: Vec<OsString>,
+    artifacts: Option<bool>,
 }
 
 impl Options {
@@ -175,6 +176,7 @@ impl Options {
             inputs: Vec::new(),
             outputs: Vec::new(),
             argv: args[separator + 1..].to_vec(),
+            artifacts: None,
         };
         for args in args[..separator].chunks_exact(2) {
             let value = args[1]
@@ -185,6 +187,13 @@ impl Options {
                 Some("--cwd") => options.cwd = value.into(),
                 Some("--input") => options.inputs.push(value.into()),
                 Some("--output") => options.outputs.push(value.into()),
+                Some("--artifacts") => {
+                    options.artifacts = Some(match value {
+                        "on" => false,
+                        "notebook" => true,
+                        _ => return Err(store::error("expected --artifacts on or notebook")),
+                    })
+                }
                 _ => return Err(store::error("unknown run option")),
             }
         }
@@ -295,10 +304,17 @@ pub(super) fn execute(locations: &Locations, args: Vec<OsString>) -> io::Result<
         outputs: observe(&dir, options.outputs, false)?,
     };
     let signals = Signals::install()?;
+    let token = options
+        .artifacts
+        .map(|notebook| artifacts::issue(&db, &run.id, notebook))
+        .transpose()?;
     store::insert(&db, "run", &run.root, &run.id, &run)?;
     eprintln!("devatlas run {}", run.id);
     let started = Instant::now();
-    let result = execute_child(&cwd, &options.argv);
+    let result = execute_child(&cwd, &options.argv, token.as_deref());
+    if token.is_some() && artifacts::close(&db, &run.id).is_err() {
+        eprintln!("devatlas: could not close the run registration token");
+    }
     run.ended_utc_ms = Some(store::timestamp());
     run.duration_ms = Some(started.elapsed().as_millis() as u64);
     if let Ok(status) = result {
@@ -334,9 +350,18 @@ pub(super) fn execute(locations: &Locations, args: Vec<OsString>) -> io::Result<
     Ok(status.code().unwrap_or(1))
 }
 
-fn execute_child(cwd: &File, argv: &[OsString]) -> io::Result<std::process::ExitStatus> {
+fn execute_child(
+    cwd: &File,
+    argv: &[OsString],
+    token: Option<&str>,
+) -> io::Result<std::process::ExitStatus> {
     use std::sync::atomic::Ordering::Relaxed;
-    let mut child = Command::new(&argv[0])
+    let mut command = Command::new(&argv[0]);
+    command.env_remove("DEVATLAS_RUN_TOKEN");
+    if let Some(token) = token {
+        command.env("DEVATLAS_RUN_TOKEN", token);
+    }
+    let mut child = command
         .args(&argv[1..])
         .current_dir(format!("/proc/self/fd/{}", cwd.as_raw_fd()))
         .spawn()?;
@@ -363,6 +388,7 @@ pub(super) fn recover(locations: &Locations, db: &crate::sqlite::Db) -> io::Resu
         };
         let mut run: Run = store::get(db, "run", &id)?;
         if run.state == "started" {
+            artifacts::close(db, &id)?;
             run.state = "interrupted".into();
             store::replace(db, "run", &id, &run)?;
         }

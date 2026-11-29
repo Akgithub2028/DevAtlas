@@ -76,6 +76,24 @@ def main():
                         os.killpg(process.pid, signal.SIGKILL)
                         process.wait(timeout=5)
                     process.stdout.close()
+            notebook = project / "fixture.ipynb"
+            notebook.write_text(json.dumps({"cells": [
+                {"id": "cell1", "cell_type": "code", "source": ["synthetic notebook"]}
+            ]}))
+            atlas.run(*run, "--input", notebook.name, "--", "/bin/true")
+            revision = atlas.json("runs", root)[0]["inputs"][0]["before"]["digest"]
+            for execution in ["1" * 32, "2" * 32]:
+                result = atlas.run(*run, "--artifacts", "notebook", "--output", "output",
+                                   "--", "/bin/sh", "-ec",
+                                   'printf artifact > output; "$1" artifact register output output "$2" "$3" cell1 "$4"',
+                                   "fixture", atlas.bin_dir / "devatlas", notebook.name, revision, execution)
+                assert result.stdout.strip()
+            registrations = atlas.json("artifact", "list", root)
+            assert {entry["cell"]["execution"] for entry in registrations} == {"1" * 32, "2" * 32}
+            assert len({entry["run"] for entry in registrations}) == 2
+            assert atlas.run("artifact", "register", "output", "output", check=False).returncode != 0
+            assert atlas.run(*run, "--artifacts", "on", "--", atlas.bin_dir / "devatlas",
+                             "artifact", "register", "output", "output", check=False).returncode != 0
             records = json.dumps(atlas.json("runs", root))
             assert "SYNTHETIC_PROVENANCE_SECRET" not in records
             assert "SYNTHETIC_ARGV_SECRET" not in records

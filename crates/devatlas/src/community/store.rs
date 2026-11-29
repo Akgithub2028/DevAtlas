@@ -23,7 +23,10 @@ pub(super) fn open(locations: &Locations) -> io::Result<Db> {
             id TEXT PRIMARY KEY, kind TEXT NOT NULL, root TEXT NOT NULL,
             created INTEGER NOT NULL, body BLOB NOT NULL
         );
-        CREATE INDEX IF NOT EXISTS records_scope ON records(kind,root,created,id);",
+        CREATE INDEX IF NOT EXISTS records_scope ON records(kind,root,created,id);
+        CREATE TABLE IF NOT EXISTS run_tokens(
+            run TEXT PRIMARY KEY, digest TEXT NOT NULL, notebook INTEGER NOT NULL
+        );",
     )?;
     Ok(db)
 }
@@ -38,6 +41,13 @@ pub(super) fn root(locations: &Locations, id: &str) -> io::Result<Root> {
         .into_iter()
         .find(|root| root.id == id)
         .ok_or_else(|| error("root is not enrolled"))
+}
+
+pub(super) fn id(value: &str) -> bool {
+    value.len() == 32
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
 }
 
 pub(super) fn relative(path: &str, directory: bool) -> bool {
@@ -79,29 +89,34 @@ pub(super) fn insert(
     value: &impl Serialize,
 ) -> io::Result<()> {
     let data = serde_json::to_vec(value)?;
-    if data.len() > 1024 * 1024 {
-        return Err(error("record exceeds its size limit"));
-    }
-    db.transaction(|| {
-        if db.scalar("SELECT count(*) FROM records", &[])? >= 50_000
-            || db.scalar("SELECT coalesce(sum(length(body)),0) FROM records", &[])?
-                + data.len() as i64
-                > 64 * 1024 * 1024
-        {
-            return Err(crate::sqlite::Error(13));
-        }
-        db.run(
-            "INSERT INTO records(id,kind,root,created,body) VALUES(?,?,?,?,?)",
-            &[
-                Text(id),
-                Text(kind),
-                Text(root),
-                Int(timestamp()),
-                Blob(&data),
-            ],
-        )
-    })?;
+    db.transaction(|| insert_row(db, kind, root, id, &data))?;
     Ok(())
+}
+
+pub(super) fn insert_row(
+    db: &Db,
+    kind: &str,
+    root: &str,
+    id: &str,
+    data: &[u8],
+) -> crate::sqlite::Result<()> {
+    if data.len() > 1024 * 1024
+        || db.scalar("SELECT count(*) FROM records", &[])? >= 50_000
+        || db.scalar("SELECT coalesce(sum(length(body)),0) FROM records", &[])? + data.len() as i64
+            > 64 * 1024 * 1024
+    {
+        return Err(crate::sqlite::Error(13));
+    }
+    db.run(
+        "INSERT INTO records(id,kind,root,created,body) VALUES(?,?,?,?,?)",
+        &[
+            Text(id),
+            Text(kind),
+            Text(root),
+            Int(timestamp()),
+            Blob(data),
+        ],
+    )
 }
 
 pub(super) fn replace(db: &Db, kind: &str, id: &str, value: &impl Serialize) -> io::Result<()> {
