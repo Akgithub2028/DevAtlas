@@ -137,6 +137,8 @@ struct Server<'a> {
 struct Call {
     name: String,
     #[serde(default)]
+    _meta: Option<Value>,
+    #[serde(default)]
     arguments: Value,
 }
 
