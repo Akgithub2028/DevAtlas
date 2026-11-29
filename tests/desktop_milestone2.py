@@ -23,6 +23,7 @@ def main():
     parser.add_argument("--app", default="desktop/devatlas-desktop", type=Path)
     parser.add_argument("--flatpak", action="store_true")
     parser.add_argument("--flatpak-only", action="store_true")
+    parser.add_argument("--host-only", action="store_true")
     parser.add_argument("--provider", default="desktop/devatlas-session-service", type=Path)
     args = parser.parse_args()
     app = args.app.resolve()
@@ -42,7 +43,7 @@ def main():
         with user:
             root_id = user.add(root)
             user.wait(root_id)
-            if not args.flatpak_only:
+            if not args.flatpak_only and not args.host_only:
                 provider = subprocess.Popen([provider_path], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
                 gui = None
                 gui_log = base / "gtk.log"
@@ -92,6 +93,9 @@ def main():
                     subprocess.run([app, "--hit", hit["id"]], env=env, check=True, capture_output=True, timeout=35)
                     subprocess.run([app, "--inspect", str(root / "precision.txt")], env=env, check=True,
                                    capture_output=True, timeout=35)
+                    if user.run("--version").stdout.startswith("devatlas 0.3"):
+                        subprocess.run([app, "--lineage", str(root / "precision.txt")], env=env,
+                                       check=True, capture_output=True, timeout=25)
                     call("LaunchSearch", "(asu)", (["precision"], 0), "()")
                     user.json("roots", "shell", root_id, "on")
                     new_ids, = call("GetInitialResultSet", "(as)", (["precision"],), "(as)")
@@ -111,7 +115,7 @@ def main():
                     error = provider.communicate(timeout=5)[1]
                     assert "JS ERROR" not in error and "Gjs-CRITICAL" not in error, error
 
-            if args.flatpak or args.flatpak_only:
+            if args.flatpak or args.flatpak_only or args.host_only:
                 host = subprocess.Popen([provider_path, "--host"], env=env, text=True,
                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                 try:
@@ -124,6 +128,22 @@ def main():
                                              Gio.DBusCallFlags.NONE, 1000, None).unpack()[0]
 
                     eventually(host_ready)
+                    for forbidden in [
+                        ["vault", "search", root_id, "private"],
+                        ["capture", "import-frame", root_id],
+                        ["inspect", "--", "/tmp/outside"],
+                        ["storage", "apply", "invented", "--approve", "invented"],
+                        ["restore", "apply", "invented", "--approve", "invented"],
+                        ["run", "--root", root_id, "--", "/bin/true"],
+                    ]:
+                        try:
+                            bus.call_sync(host_name, "/io/github/devatlas/DevAtlas/Host", host_name,
+                                          "Request", GLib.Variant("(as)", [forbidden]),
+                                          GLib.VariantType("(s)"), Gio.DBusCallFlags.NONE, 1200, None)
+                            raise AssertionError(f"Host bridge accepted {forbidden[0]}")
+                        except GLib.Error as error:
+                            assert "accepts scoped search and status" in error.message, error
+
                     script = """
 const {Gio, GLib} = imports.gi;
 const host = 'io.github.devatlas.DevAtlas.Host';
@@ -139,6 +159,9 @@ if (!denied)
     throw new Error('the sandbox bridge accepted a host mutation');
 print('Flatpak sandbox verified scoped host search and denied root changes.');
 """
+                    if args.host_only:
+                        print("Scoped GJS desktop host blocked private capture, arbitrary paths and mutation")
+                        return
                     output = subprocess.run(["flatpak", "run", "--user", "--no-a11y-bus", "--command=gjs",
                                              "io.github.devatlas.DevAtlas.Sandbox", "-c", script], capture_output=True,
                                             text=True, timeout=30)
