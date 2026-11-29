@@ -1,0 +1,118 @@
+{
+  "minilm": {
+    "repository": "Xenova/all-MiniLM-L6-v2",
+    "license": "apache-2.0",
+    "revision": "751bff37182d3f1213fa05d7196b954e230abad9",
+    "files": [
+      {
+        "path": "onnx/model_quantized.onnx",
+        "url": "https://huggingface.co/Xenova/all-MiniLM-L6-v2/resolve/751bff37182d3f1213fa05d7196b954e230abad9/onnx/model_quantized.onnx",
+        "bytes": 22972370,
+        "sha256": "afdb6f1a0e45b715d0bb9b11772f032c399babd23bfc31fed1c170afc848bdb1"
+      },
+      {
+        "path": "tokenizer.json",
+        "url": "https://huggingface.co/Xenova/all-MiniLM-L6-v2/resolve/751bff37182d3f1213fa05d7196b954e230abad9/tokenizer.json",
+        "bytes": 711661,
+        "sha256": "da0e79933b9ed51798a3ae27893d3c5fa4a201126cef75586296df9b4d2c62a0"
+      }
+    ],
+    "runtime": {
+      "engine": "ONNX Runtime CPU",
+      "input": [
+        "input_ids:int64[batch,sequence]",
+        "attention_mask:int64[batch,sequence]",
+        "token_type_ids:int64[batch,sequence]"
+      ],
+      "output": "last_hidden_state:float32[batch,sequence,384]",
+      "max_tokens": 256,
+      "pooling": "attention-mask mean, L2 normalize"
+    }
+  },
+  "clip": {
+    "repository": "Xenova/clip-vit-base-patch32",
+    "license": "mit",
+    "revision": "6b7c523703ae26e39be4b03774966f8571c7f523",
+    "files": [
+      {
+        "path": "onnx/text_model_quantized.onnx",
+        "url": "https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/6b7c523703ae26e39be4b03774966f8571c7f523/onnx/text_model_quantized.onnx",
+        "bytes": 64504507,
+        "sha256": "73baab855d406190da9faa498cfedf65f15cf309f4cc7385b7b032e6d08e5c3a"
+      },
+      {
+        "path": "onnx/vision_model_quantized.onnx",
+        "url": "https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/6b7c523703ae26e39be4b03774966f8571c7f523/onnx/vision_model_quantized.onnx",
+        "bytes": 89117001,
+        "sha256": "583fd1110a514667812fee7d684952aaf82a99b959760c8d7dca7e0ab9839299"
+      },
+      {
+        "path": "tokenizer.json",
+        "url": "https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/6b7c523703ae26e39be4b03774966f8571c7f523/tokenizer.json",
+        "bytes": 2224119,
+        "sha256": "f7f3b7af117d467b58374797691a6438d3e6b9e9cef800dfd5dced7f697a90cd"
+      },
+      {
+        "path": "preprocessor_config.json",
+        "url": "https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/6b7c523703ae26e39be4b03774966f8571c7f523/preprocessor_config.json",
+        "bytes": 520,
+        "sha256": "6f638fb9401a6d6296feff533ee7efe657b787c49f954f82f5906b36ef2a1b1f"
+      }
+    ],
+    "runtime": {
+      "engine": "ONNX Runtime CPU",
+      "text_input": "input_ids:int64[batch,77]",
+      "image_input": "pixel_values:float32[batch,3,224,224]",
+      "output": "text_embeds/image_embeds:float32[batch,512]",
+      "max_tokens": 77,
+      "resize": "bicubic shorter edge 224, center crop 224x224",
+      "mean": [
+        0.48145466,
+        0.4578275,
+        0.40821073
+      ],
+      "stddev": [
+        0.26862954,
+        0.26130258,
+        0.27577711
+      ]
+    }
+  },
+  "whisper": {
+    "repository": "ggerganov/whisper.cpp",
+    "license": "mit",
+    "revision": "5359861c739e955e79d9a303bcbc70fb988958b1",
+    "files": [
+      {
+        "path": "ggml-tiny-q5_1.bin",
+        "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-tiny-q5_1.bin",
+        "bytes": 32152673,
+        "sha256": "818710568da3ca15689e31a743197b520007872ff9576237bda97bd1b469c3d7"
+      }
+    ],
+    "runtime": {
+      "engine": "whisper.cpp v1.8.2 CPU",
+      "input": "mono 16 kHz s16 WAV",
+      "window_ms": 30000,
+      "overlap_ms": 2000
+    }
+  },
+  "ocr": {
+    "repository": "tesseract-ocr/tessdata_fast",
+    "license": "apache-2.0",
+    "revision": "65727574dfcd264acbb0c3e07860e4e9e9b22185",
+    "files": [
+      {
+        "path": "eng.traineddata",
+        "url": "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/65727574dfcd264acbb0c3e07860e4e9e9b22185/eng.traineddata",
+        "bytes": 4113088,
+        "sha256": "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2"
+      }
+    ],
+    "runtime": {
+      "engine": "Tesseract 5",
+      "language": "eng",
+      "output": "TSV word boxes and confidence"
+    }
+  }
+}

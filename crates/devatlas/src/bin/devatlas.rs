@@ -75,6 +75,60 @@ fn run() -> Result<(), String> {
             .then_some(())
             .ok_or("systemd user service command failed".into());
     }
+    if verb == "models" {
+        let locations = Locations::from_env().map_err(|err| err.to_string())?;
+        match args.next().as_deref().and_then(|a| a.to_str()) {
+            Some("list") if args.next().is_none() => {}
+            Some("probe") => {
+                let name = args
+                    .next()
+                    .and_then(|a| a.into_string().ok())
+                    .ok_or("expected pack name")?;
+                let text = args
+                    .next()
+                    .and_then(|a| a.into_string().ok())
+                    .ok_or("expected probe text")?;
+                if args.next().is_some() {
+                    return Err("unexpected probe arguments".into());
+                }
+                println!(
+                    "{}",
+                    devatlas::packs::probe(&locations.data, &name, &text)
+                        .map_err(|e| e.to_string())?
+                );
+                return Ok(());
+            }
+            Some("import") => {
+                let name = args
+                    .next()
+                    .and_then(|a| a.into_string().ok())
+                    .ok_or("expected pack name")?;
+                let source = args
+                    .next()
+                    .map(PathBuf::from)
+                    .ok_or("expected directory with pinned artifacts")?;
+                if args.next().is_some() {
+                    return Err("unexpected model arguments".into());
+                }
+                locations.prepare().map_err(|err| err.to_string())?;
+                let source = std::path::absolute(source).map_err(|err| err.to_string())?;
+                devatlas::packs::install(&locations.data, &name, &source)
+                    .map_err(|err| err.to_string())?;
+            }
+            _ => {
+                return Err(
+                    "expected models list, models import PACK DIRECTORY or models probe PACK TEXT"
+                        .into(),
+                )
+            }
+        }
+        let status = devatlas::packs::status(&locations.data);
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&status).map_err(|err| err.to_string())?
+        );
+        return Ok(());
+    }
     let mut request = Request {
         major: ipc::MAJOR,
         minor: ipc::MINOR,
