@@ -1,6 +1,6 @@
 # DevAtlas
 
-DevAtlas indexes approved Linux directories and provides local filename, lexical, literal and regex search. The daemon runs as your user, serves a Unix socket, monitors local roots with inotify, and reconciles cached results against the filesystem.
+DevAtlas searches approved Linux workspaces through a local daemon, CLI, and GTK4/libadwaita desktop app. The daemon indexes filenames, source, PDFs, notebooks, screenshots, timed media, and Git history. Optional CPU packs add semantic retrieval and speech transcription.
 
 ## Build and run
 
@@ -27,6 +27,40 @@ Use `name:` for a folded filename, `path:` for a relative file or prefix, and `e
 
 `packaging/build-deb.sh` produces a Debian package under `dist/`. After installing it, run `systemctl --user daemon-reload` and `systemctl --user enable --now devatlas.service`. `devatlas daemon start` starts the installed user service on demand. Keep catalog and cache on local filesystems and set `XDG_RUNTIME_DIR` to an existing private directory for a headless session. Catalog, state, cache, and socket use their respective XDG locations.
 
+## Multimodal search
+
+```bash
+devatlas search 'symbol:benchmark_inference'
+devatlas search 'key:precision'
+devatlas search 'kind:git correct fp16'
+devatlas search --hybrid 'why did half precision inference fail'
+devatlas search --semantic 'kind:image screenshot of a terminal error'
+devatlas search --image-example /approved/workspace/screenshot.png 'kind:video'
+devatlas preview HIT_ID
+```
+
+Result JSON includes source lines, config keys, notebook cells, PDF pages, OCR boxes, media intervals, or Git OIDs when available. `import:` shows resolved, ambiguous, and unresolved static imports. Notebook output text requires `roots add --notebook-outputs`. Git history accepts `--workspace` and `--root`. For a linked worktree, approve its common metadata directory with `roots git-metadata ROOT_ID /absolute/path/to/.git`. Pass `off` to revoke the metadata grant. Use `repo:` for a worktree path relative to its root, and `roots git-history ROOT_ID LIMIT` to request deeper bounded history.
+
+### CPU packs
+
+`devatlas models list` prints exact revisions, required files, SHA-256 checksums, and storage sizes. Obtain the files from the listed URLs, preserve each pack's paths, and import them with `devatlas models import PACK DIRECTORY`. Import verifies the pinned artifacts and publishes them atomically. Search can run offline after installation. The Community daemon opens no TCP listener.
+
+MiniLM and CLIP use the ONNX Runtime CPU provider. Install the Python runtime packages into `${XDG_DATA_HOME:-$HOME/.local/share}/devatlas/cpu-runtime` or set `DEVATLAS_ONNX_RUNTIME` to an absolute directory containing them. The tested Python 3.12 stack uses ONNX Runtime 1.27.0, tokenizers 0.22.2, NumPy 1.26.4, and Pillow 10.2. `devatlas models probe minilm 'check the text encoder'` checks that the local runtime can load the pack. Whisper requires a CPU build of `whisper-cli` v1.8.2. Place it at `/usr/lib/devatlas/whisper-cli` or set `DEVATLAS_WHISPER_CLI` to its absolute path. OCR uses Tesseract English data from the installed OCR pack or the host Tesseract installation.
+
+PDF and FFmpeg extraction, OCR, Git, and the CPU workers use Landlock ABI 3 or newer and seccomp. They receive bounded inputs and have a zero-byte writable scratch budget. Extraction runs below the filesystem indexing loop. Media enrichment starts with the first 60 seconds, and status reports partial coverage. `devatlas enrichment pause` and `resume` control background work. Battery policy pauses enrichment by default while discharging. `battery-on` opts in, and `battery-auto` restores automatic behavior.
+
+### Desktop packages
+
+| Artifact | Host requirements and activation |
+| --- | --- |
+| Debian | Ubuntu 24.04, GTK4 and libadwaita via GJS, plus the optional decoders above. Launch DevAtlas or run `devatlas open-search`. `python3-nautilus` enables the Nautilus context actions. |
+| AppImage | The same host GTK and decoder stack. Run `--register` from the AppImage's permanent path to register its user service, launcher, GNOME provider, and Nautilus extension. `--unregister` removes those entries. Use `--daemon` and `--cli` for headless operation. `APPIMAGE_EXTRACT_AND_RUN=1` supports a FUSE-free launch. |
+| Flatpak | GNOME Platform 50 and a matching native host package installed. The UI talks to the host bridge through its named session-bus service. Host file previews and workspace approval open in the native app. |
+
+GNOME Overview includes a folder only after you enable it in DevAtlas settings or run `devatlas roots shell ROOT_ID on`. The provider exposes filenames without indexed snippets. Use Ctrl+K inside the app. If the GlobalShortcuts portal is unavailable, configure your desktop's custom shortcut to run `devatlas open-search`.
+
+The package builders are `packaging/build-deb.sh`, `packaging/build-appimage.sh`, and `packaging/build-flatpak.sh`. The AppImage builder expects `APPIMAGETOOL` and `APPIMAGE_RUNTIME`. The repository also includes a Flatpak manifest and a manual CI workflow for package builds. Uninstalling the application preserves its local catalog. To delete the catalog, model packs, and settings, stop the daemon and run `devatlas data delete --yes`. Catalog upgrades retain approved roots. Older binaries refuse to open a newer schema.
+
 ## Scope and operating limits
 
 - Root selection rejects symlinked paths, overlapping grants and protected directories. Use `roots remove ROOT_ID` to revoke access immediately and queue index cleanup.
@@ -52,3 +86,12 @@ python3 tests/milestone1.py --bin-dir target/release --faults
 ```
 
 The checks for the extracted Debian service, SSHFS polling/unmount and kernel disk-full recovery are in `tests/systemd_milestone1.py`, `tests/mount_milestone1.py` and `tests/disk_full_milestone1.py`. The mount tests use disposable files and unprivileged FUSE. The package includes only the standard production build.
+
+Milestone 2 integration tests use generated fixtures and accept a preloaded model directory and runtime. The desktop test uses a private session bus and a display.
+
+```bash
+python3 tests/milestone2.py --bin-dir target/release --ocr-pack /staged/packs/ocr
+python3 tests/cpu_milestone2.py --bin-dir target/release \
+  --packs /staged/packs --runtime /staged/python-runtime --whisper /staged/whisper-cli
+dbus-run-session -- python3 tests/desktop_milestone2.py --bin-dir target/release
+```
