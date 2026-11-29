@@ -55,8 +55,10 @@ devatlas backup seal ROOT LOGICAL_ROOT COLLECTION SNAPSHOT --approve DIGEST
 devatlas backup recover ROOT LOGICAL_ROOT COLLECTION [--max-bytes N]
 devatlas account configure ISSUER CLIENT_ID PORT SERVICE SCOPE
 devatlas account status|sign-in|sign-out|export|delete --yes|revoke-device ID
+devatlas account billing status|checkout|manage
 devatlas sync device init|show | membership create|show|enroll|revoke|accept
 devatlas sync seal COLLECTION OBJECT REVISION [PARENT] | open COLLECTION | recovery export|import FILE
+devatlas sync outbox enqueue|list COLLECTION | deliver COLLECTION OBJECT REVISION DIRECTORY
 devatlas restore plan SNAPSHOT [--fresh DIR] [--editor] [--tmux] [--compose]
 devatlas restore inspect|services-ready PLAN
 devatlas restore apply|rollback PLAN --approve HASH [--approve-services]

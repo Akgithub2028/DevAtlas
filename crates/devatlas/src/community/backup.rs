@@ -14,7 +14,7 @@ use std::{
 const MAX_ITEMS: usize = 32;
 const MAX_OBJECT_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_SELECTION_BYTES: u64 = 256 * 1024 * 1024;
-const MAX_SNAPSHOT_BYTES: usize = 256 * 1024;
+pub(super) const MAX_SNAPSHOT_BYTES: usize = 256 * 1024;
 
 #[derive(Serialize)]
 struct Object {
@@ -185,6 +185,24 @@ fn recover(
     collection: &str,
     max_bytes: usize,
 ) -> io::Result<()> {
+    store::print(&recover_from(
+        locations,
+        root,
+        logical_root,
+        collection,
+        max_bytes,
+        io::stdin().lock(),
+    )?)
+}
+
+pub(super) fn recover_from(
+    locations: &Locations,
+    root: &str,
+    logical_root: &str,
+    collection: &str,
+    max_bytes: usize,
+    input: impl Read,
+) -> io::Result<serde_json::Value> {
     if !store::id(logical_root) || max_bytes == 0 || max_bytes > MAX_SNAPSHOT_BYTES {
         return Err(store::error("invalid recovery root mapping or quota"));
     }
@@ -201,10 +219,7 @@ fn recover(
     }
     let mut packet = Vec::new();
     let limit = (max_bytes + 16).div_ceil(3) * 4 + 8192;
-    io::stdin()
-        .lock()
-        .take(limit as u64 + 1)
-        .read_to_end(&mut packet)?;
+    input.take(limit as u64 + 1).read_to_end(&mut packet)?;
     if packet.len() > limit {
         return Err(store::error(
             "encrypted snapshot exceeds the recovery quota",
@@ -234,8 +249,8 @@ fn recover(
     ))?;
     let id = blake3::hash(&binding).to_hex();
     let stored = workspace::recover(locations, root, &id[..32], snapshot)?;
-    store::print(
-        &serde_json::json!({"snapshot": stored, "collection": collection, "revision": object.header.revision}),
+    Ok(
+        serde_json::json!({"snapshot": stored, "collection": collection, "revision": object.header.revision}),
     )
 }
 

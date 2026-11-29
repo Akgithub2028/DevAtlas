@@ -195,7 +195,7 @@ impl PublicDevice {
         Ok(self.fingerprint()?[..32].into())
     }
 
-    fn verify(&self, message: &[u8], signature: &str) -> io::Result<()> {
+    pub(super) fn verify(&self, message: &[u8], signature: &str) -> io::Result<()> {
         let public: [u8; 32] = open_bytes(&self.signing)?;
         let signature: [u8; 64] = open_bytes(signature)?;
         checked(unsafe {
@@ -255,7 +255,7 @@ impl Device {
         })
     }
 
-    fn sign(&self, input: &[u8]) -> io::Result<String> {
+    pub(super) fn sign(&self, input: &[u8]) -> io::Result<String> {
         let mut signature = [0; 64];
         checked(unsafe {
             (sodium()?.sign)(
@@ -492,7 +492,7 @@ pub(super) enum MembershipChange {
 
 const MAX_OBJECT: usize = 64 * 1024 * 1024;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ObjectHeader {
     pub collection: String,
@@ -501,6 +501,8 @@ pub(super) struct ObjectHeader {
     pub object: String,
     pub revision: String,
     pub parent: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tombstone: bool,
 }
 
 impl ObjectHeader {
@@ -510,6 +512,7 @@ impl ObjectHeader {
             || !membership.body.devices.contains_key(&self.origin)
             || !store::id(&self.object)
             || !store::id(&self.revision)
+            || (self.tombstone && self.parent.is_none())
             || self
                 .parent
                 .as_ref()
@@ -594,6 +597,24 @@ impl EncryptedObject {
         ))?)
     }
 
+    pub(super) fn verify_ciphertext(&self, membership: &Membership) -> io::Result<Vec<u8>> {
+        self.header.bound(membership)?;
+        if self.ciphertext.len() > (MAX_OBJECT + 16).div_ceil(3) * 4 {
+            return Err(store::error("encrypted object exceeds bounds"));
+        }
+        membership.body.devices[&self.header.origin].verify(&self.signed()?, &self.signature)?;
+        let encrypted = URL_SAFE_NO_PAD
+            .decode(&self.ciphertext)
+            .map_err(|_| store::error("invalid ciphertext encoding"))?;
+        if !(16..=MAX_OBJECT + 16).contains(&encrypted.len())
+            || blake3::hash(&encrypted).to_hex().as_str() != self.digest
+        {
+            return Err(store::error("ciphertext size or digest mismatch"));
+        }
+        let _: [u8; 24] = open_bytes(&self.nonce)?;
+        Ok(encrypted)
+    }
+
     pub fn encrypt(
         device: &Device,
         membership: &Membership,
@@ -622,18 +643,7 @@ impl EncryptedObject {
     }
 
     pub fn decrypt(&self, membership: &Membership, key: &CollectionKey) -> io::Result<Vec<u8>> {
-        self.header.bound(membership)?;
-        if self.ciphertext.len() > (MAX_OBJECT + 16).div_ceil(3) * 4 {
-            return Err(store::error("encrypted object exceeds bounds"));
-        }
-        let signer = &membership.body.devices[&self.header.origin];
-        signer.verify(&self.signed()?, &self.signature)?;
-        let encrypted = URL_SAFE_NO_PAD
-            .decode(&self.ciphertext)
-            .map_err(|_| store::error("invalid ciphertext encoding"))?;
-        if blake3::hash(&encrypted).to_hex().as_str() != self.digest {
-            return Err(store::error("ciphertext digest mismatch"));
-        }
+        let encrypted = self.verify_ciphertext(membership)?;
         let aad = serde_json::to_vec(&("DevAtlas encrypted object v1", &self.header))?;
         crypt(key, &open_bytes(&self.nonce)?, &aad, &encrypted, false)
     }

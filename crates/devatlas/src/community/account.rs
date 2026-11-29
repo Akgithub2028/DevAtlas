@@ -247,7 +247,29 @@ fn verify_access(
     keys: &CoreJsonWebKeySet,
     subject: &str,
 ) -> io::Result<()> {
-    fn verify(token: &str, config: &Config, keys: &CoreJsonWebKeySet, subject: &str) -> Option<()> {
+    if cognito_subject(
+        token,
+        &config.issuer,
+        &config.client_id,
+        &config.scope,
+        keys,
+    )
+    .is_ok_and(|actual| actual == subject)
+    {
+        return Ok(());
+    }
+    Err(store::error("access token verification failed"))
+}
+
+#[doc(hidden)]
+pub fn cognito_subject(
+    token: &str,
+    issuer: &str,
+    client_id: &str,
+    scope: &str,
+    keys: &CoreJsonWebKeySet,
+) -> io::Result<String> {
+    let verify = || -> Option<String> {
         if token.len() > MAX_TOKEN {
             return None;
         }
@@ -274,22 +296,25 @@ fn verify_access(
         let claims: AccessClaims =
             serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).ok()?).ok()?;
         let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
-        (claims.iss == config.issuer
-            && claims.client_id == config.client_id
+        (claims.iss == issuer
+            && claims.client_id == client_id
             && claims.token_use == "access"
-            && claims.sub == subject
-            && !subject.is_empty()
+            && !claims.sub.is_empty()
+            && claims.sub.len() <= 256
+            && claims
+                .sub
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte))
             && claims.exp > now
             && claims.iat <= now + 60
             && claims.nbf.is_none_or(|start| start <= now)
             && claims
                 .scope
                 .split_ascii_whitespace()
-                .any(|scope| scope == config.scope))
-        .then_some(())
-    }
-    verify(token, config, keys, subject)
-        .ok_or_else(|| store::error("access token verification failed"))
+                .any(|received| received == scope))
+        .then_some(claims.sub)
+    };
+    verify().ok_or_else(|| store::error("access token verification failed"))
 }
 
 fn callback_request(
@@ -463,47 +488,146 @@ fn sign_in(config: &Config) -> io::Result<String> {
     Ok(subject.into())
 }
 
+pub(super) struct Authorized {
+    http: Client,
+    origin: Url,
+    access: String,
+    pub subject: String,
+}
+
+impl Authorized {
+    pub fn from_locations(locations: &Locations) -> io::Result<Self> {
+        let _lock = store::lock(&locations.state.join("account.lock"))?;
+        Self::new(&Config::load(locations)?)
+    }
+
+    fn new(config: &Config) -> io::Result<Self> {
+        let session =
+            session(config)?.ok_or_else(|| store::error("sign in to Developer Pro first"))?;
+        let http = config.http()?;
+        let metadata = config.discover(&http)?;
+        let keys = metadata.jwks().clone();
+        let client = CoreClient::from_provider_metadata(
+            metadata,
+            ClientId::new(config.client_id.clone()),
+            None,
+        );
+        let refresh = RefreshToken::new(session.refresh);
+        let tokens = client
+            .exchange_refresh_token(&refresh)
+            .map_err(|_| store::error("missing OpenID token endpoint"))?
+            .request(&http)
+            .map_err(|_| store::error("account session refresh failed"))?;
+        let access = tokens.access_token().secret();
+        verify_access(access, config, &keys, &session.subject)?;
+        if let Some(refresh) = tokens.refresh_token() {
+            save_session(config, session.subject.clone(), refresh)?;
+        }
+        Ok(Self {
+            http,
+            origin: secure_url(&config.service)?,
+            access: access.to_owned(),
+            subject: session.subject,
+        })
+    }
+
+    pub fn request<T: serde::de::DeserializeOwned>(
+        &self,
+        path: &str,
+        method: reqwest::Method,
+        body: Option<Vec<u8>>,
+        limit: usize,
+    ) -> io::Result<T> {
+        let url = self
+            .origin
+            .join(path)
+            .map_err(|_| store::error("invalid account service route"))?;
+        if url.origin() != self.origin.origin() {
+            return Err(store::error("invalid account service origin"));
+        }
+        let request = self.http.request(method, url).bearer_auth(&self.access);
+        let request = if let Some(bytes) = body {
+            request
+                .header("Content-Type", "application/json")
+                .body(bytes)
+        } else {
+            request
+        };
+        let output = request
+            .send()
+            .map_err(|_| store::error("account service unavailable"))?;
+        let status = output.status();
+        let mut bytes = Vec::new();
+        output.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+        if !status.is_success() {
+            let detail: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
+            let code = detail
+                .get("error")
+                .and_then(serde_json::Value::as_str)
+                .filter(|code| {
+                    code.len() <= 64
+                        && code
+                            .bytes()
+                            .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
+                })
+                .unwrap_or("request_rejected");
+            return Err(io::Error::other(format!(
+                "account service returned {} ({code})",
+                status.as_u16()
+            )));
+        }
+        if bytes.len() > limit {
+            return Err(store::error(
+                "account service response exceeds its size limit",
+            ));
+        }
+        if bytes.is_empty() {
+            Ok(serde_json::from_slice(b"null")?)
+        } else {
+            Ok(serde_json::from_slice(&bytes)?)
+        }
+    }
+
+    pub fn storage_request(
+        &self,
+        grant: &super::control_protocol::Grant,
+        method: reqwest::Method,
+    ) -> io::Result<reqwest::blocking::RequestBuilder> {
+        let url =
+            Url::parse(&grant.url).map_err(|_| store::error("invalid object transfer URL"))?;
+        let host = url.host_str().unwrap_or_default();
+        let service = url.origin() == self.origin.origin();
+        let storage = host.ends_with(".amazonaws.com") || host.ends_with(".amazonaws.com.cn");
+        if !url.username().is_empty()
+            || url.password().is_some()
+            || url.fragment().is_some()
+            || !(service || storage)
+            || url.scheme() != "https"
+        {
+            return Err(store::error("untrusted object transfer URL"));
+        }
+        let mut request = self.http.request(method, url);
+        for (name, value) in &grant.headers {
+            if !matches!(
+                name.to_ascii_lowercase().as_str(),
+                "content-length"
+                    | "content-type"
+                    | "if-none-match"
+                    | "x-amz-checksum-sha256"
+                    | "x-amz-sdk-checksum-algorithm"
+                    | "x-amz-checksum-mode"
+                    | "host"
+            ) {
+                return Err(store::error("unsupported signed object transfer header"));
+            }
+            request = request.header(name, value);
+        }
+        Ok(request)
+    }
+}
+
 fn service(config: &Config, path: &str, method: reqwest::Method) -> io::Result<serde_json::Value> {
-    let session = session(config)?.ok_or_else(|| store::error("sign in to Developer Pro first"))?;
-    let http = config.http()?;
-    let metadata = config.discover(&http)?;
-    let keys = metadata.jwks().clone();
-    let client =
-        CoreClient::from_provider_metadata(metadata, ClientId::new(config.client_id.clone()), None);
-    let refresh = RefreshToken::new(session.refresh);
-    let tokens = client
-        .exchange_refresh_token(&refresh)
-        .map_err(|_| store::error("missing OpenID token endpoint"))?
-        .request(&http)
-        .map_err(|_| store::error("account session refresh failed"))?;
-    let access = tokens.access_token().secret();
-    verify_access(access, config, &keys, &session.subject)?;
-    if let Some(refresh) = tokens.refresh_token() {
-        save_session(config, session.subject, refresh)?;
-    }
-    let url = secure_url(&config.service)?
-        .join(path)
-        .map_err(|_| store::error("invalid account service route"))?;
-    let output = http
-        .request(method, url)
-        .bearer_auth(access)
-        .send()
-        .map_err(|_| store::error("account service unavailable"))?;
-    if !output.status().is_success() {
-        return Err(store::error("account service rejected the request"));
-    }
-    let mut bytes = Vec::new();
-    output.take(1024 * 1024 + 1).read_to_end(&mut bytes)?;
-    if bytes.len() > 1024 * 1024 {
-        return Err(store::error(
-            "account service response exceeds its size limit",
-        ));
-    }
-    if bytes.is_empty() {
-        Ok(serde_json::Value::Null)
-    } else {
-        Ok(serde_json::from_slice(&bytes)?)
-    }
+    Authorized::new(config)?.request(path, method, None, 1024 * 1024)
 }
 
 pub(super) fn command(locations: &Locations, args: Vec<OsString>) -> io::Result<()> {
@@ -555,6 +679,9 @@ pub(super) fn command(locations: &Locations, args: Vec<OsString>) -> io::Result<
             result
         }
         ["revoke-device", id] if store::id(id) => service(&config, &format!("/v1/devices/{id}"), reqwest::Method::DELETE)?,
+        ["billing", "status"] => service(&config, "/v1/billing/status", reqwest::Method::GET)?,
+        ["billing", "checkout"] => service(&config, "/v1/billing/checkout", reqwest::Method::POST)?,
+        ["billing", "manage"] => service(&config, "/v1/billing/portal", reqwest::Method::POST)?,
         _ => return Err(store::error("usage: devatlas account configure ISSUER CLIENT_ID PORT SERVICE SCOPE | status | sign-in | sign-out | export | delete --yes | revoke-device DEVICE_ID")),
     };
     store::print(&result)

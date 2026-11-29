@@ -28,7 +28,7 @@ fn read<T: DeserializeOwned>(input: impl Read, maximum: usize) -> io::Result<T> 
     Ok(serde_json::from_slice(&bytes)?)
 }
 
-fn bounded(input: impl Read, maximum: usize) -> io::Result<Vec<u8>> {
+pub(super) fn bounded(input: impl Read, maximum: usize) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     input.take(maximum as u64 + 1).read_to_end(&mut bytes)?;
     if bytes.len() > maximum {
@@ -37,7 +37,7 @@ fn bounded(input: impl Read, maximum: usize) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn private_file(path: &Path) -> io::Result<File> {
+pub(super) fn private_file(path: &Path) -> io::Result<File> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -48,7 +48,7 @@ fn private_file(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-fn publish(path: &Path, bytes: &[u8], replace: bool) -> io::Result<()> {
+pub(super) fn publish(path: &Path, bytes: &[u8], replace: bool) -> io::Result<()> {
     let parent = path
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
@@ -94,7 +94,7 @@ fn device_path(locations: &Locations) -> std::path::PathBuf {
     locations.config.join("sync-device-slot")
 }
 
-fn load_device(locations: &Locations) -> io::Result<Device> {
+pub(super) fn load_device(locations: &Locations) -> io::Result<Device> {
     let bytes = bounded(private_file(&device_path(locations))?, 32)?;
     let slot = std::str::from_utf8(&bytes)
         .ok()
@@ -141,13 +141,13 @@ fn install_device(locations: &Locations, device: &Device) -> io::Result<()> {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct History {
+pub(super) struct History {
     pub fingerprint: String,
     pub epochs: Vec<Membership>,
 }
 
 impl History {
-    fn check(&self) -> io::Result<()> {
+    pub(super) fn check(&self) -> io::Result<()> {
         if self.epochs.is_empty() || self.epochs.len() > MAX_REVISIONS {
             return Err(store::error("invalid collection history length"));
         }
@@ -159,7 +159,7 @@ impl History {
         Ok(())
     }
 
-    fn head(&self) -> &Membership {
+    pub(super) fn head(&self) -> &Membership {
         self.epochs.last().expect("validated history")
     }
 
@@ -170,7 +170,7 @@ impl History {
         Ok(locations.config.join(format!("sync-collection-{id}.json")))
     }
 
-    fn load(locations: &Locations, id: &str) -> io::Result<Self> {
+    pub(super) fn load(locations: &Locations, id: &str) -> io::Result<Self> {
         let history: Self = read(private_file(&Self::path(locations, id)?)?, HISTORY_LIMIT)?;
         history.check()?;
         if history.head().body.collection != id {
@@ -238,6 +238,20 @@ pub(super) fn seal_bytes(
     parent: Option<&str>,
     bytes: &[u8],
 ) -> io::Result<EncryptedObject> {
+    seal_revision(
+        locations, collection, object, revision, parent, bytes, false,
+    )
+}
+
+fn seal_revision(
+    locations: &Locations,
+    collection: &str,
+    object: &str,
+    revision: &str,
+    parent: Option<&str>,
+    bytes: &[u8],
+    tombstone: bool,
+) -> io::Result<EncryptedObject> {
     let history = History::load(locations, collection)?;
     let device = load_device(locations)?;
     let head = history.head();
@@ -249,6 +263,7 @@ pub(super) fn seal_bytes(
         object: object.into(),
         revision: revision.into(),
         parent: parent.map(str::to_owned),
+        tombstone,
     };
     EncryptedObject::encrypt(&device, head, &key, header, bytes)
 }
@@ -267,6 +282,23 @@ pub(super) fn open_bytes(
         .ok_or_else(|| store::error("encrypted object belongs to an untrusted epoch"))?;
     let key = epoch.unwrap(&device)?;
     object.decrypt(epoch, &key)
+}
+
+pub(super) fn validate_pending(
+    locations: &Locations,
+    collection: &str,
+    object: &EncryptedObject,
+) -> io::Result<()> {
+    let history = History::load(locations, collection)?;
+    let device = load_device(locations)?;
+    let head = history.head();
+    if object.header.origin != device.public.id()? || object.header.epoch != head.body.epoch {
+        return Err(store::error(
+            "queued revision was not signed by this device in the current epoch",
+        ));
+    }
+    let key = head.unwrap(&device)?;
+    object.decrypt(head, &key).map(|_| ())
 }
 
 pub(super) fn command(locations: &Locations, args: Vec<OsString>) -> io::Result<()> {
@@ -319,6 +351,13 @@ pub(super) fn command(locations: &Locations, args: Vec<OsString>) -> io::Result<
             let object: EncryptedObject = read(io::stdin().lock(), MAX_SEALED)?;
             io::stdout().lock().write_all(&open_bytes(locations, collection, &object)?)
         }
+        ["tombstone", collection, object, revision, parent] =>
+            store::print(&seal_revision(locations, collection, object, revision, Some(parent), &[], true)?),
+        ["outbox", "enqueue", collection] => super::sync_outbox::enqueue(locations, collection, read(io::stdin().lock(), MAX_SEALED)?),
+        ["outbox", "list", collection] => super::sync_outbox::list(locations, collection),
+        ["outbox", "deliver", collection, object, revision, directory] =>
+            super::sync_outbox::deliver(locations, collection, object, revision, Path::new(directory)),
+        ["cloud", args @ ..] => super::sync_hosted::command(locations, args),
         ["recovery", "export", destination] => {
             let device = load_device(locations)?;
             let (recovery, key) = Recovery::export(&device)?;
@@ -334,6 +373,6 @@ pub(super) fn command(locations: &Locations, args: Vec<OsString>) -> io::Result<
             install_device(locations, &device)?;
             store::print(&description(&device)?)
         }
-        _ => Err(store::error("usage: devatlas sync device init|show | membership create|show|enroll|revoke|accept | seal COLLECTION OBJECT REVISION [PARENT] | open COLLECTION | recovery export|import FILE")),
+        _ => Err(store::error("usage: devatlas sync device init|show | membership create|show|enroll|revoke|accept | seal COLLECTION OBJECT REVISION [PARENT] | open COLLECTION | outbox enqueue|list|deliver | recovery export|import FILE")),
     }
 }
