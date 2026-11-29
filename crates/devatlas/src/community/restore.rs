@@ -175,7 +175,8 @@ fn apply(
     let root = store::root(locations, &restore.plan.root)?;
     let directory = root.open()?;
     match restore.journal.state {
-        State::Success | State::RolledBack => return store::print(&restore),
+        State::RolledBack => return store::print(&restore),
+        State::Success if !pending_adapters(&restore.journal) => return store::print(&restore),
         State::NeedsReview => {
             return Err(store::error(
                 "interrupted restore requires ownership review",
@@ -190,53 +191,72 @@ fn apply(
     }
     let saved = snapshot
         .repository
+        .as_ref()
         .ok_or_else(|| store::error("snapshot Git state is unavailable"))?;
     let checkout = restore
         .plan
         .checkout
         .clone()
         .ok_or_else(|| store::error("restore preview has a blocking conflict"))?;
-    if restore.journal.state == State::Started
-        && !checkout.reuse
-        && std::fs::symlink_metadata(root.path.join(&checkout.destination)).is_ok()
-    {
-        transition(db, &mut restore, State::NeedsReview)?;
-        return Err(store::error(
-            "a worktree may have been created before the restore was interrupted",
-        ));
-    }
-    let fresh = (!checkout.reuse).then_some(checkout.destination.as_str());
-    if repository::preflight(&root, &saved, fresh).as_ref().ok() != Some(&checkout) {
-        transition(db, &mut restore, State::Conflict)?;
-        return Err(store::error(
-            "worktree or destination changed after preview",
-        ));
-    }
-    transition(db, &mut restore, State::Started)?;
-    if !checkout.reuse {
-        let repository = Repository::find(&root, &saved.worktree)?;
-        repository.config_safe()?;
-        let target = root.path.join(&checkout.destination);
-        let output = tools::bounded(
-            repository
-                .command()
-                .args(["worktree", "add", "--detach", "--"])
-                .arg(&target)
-                .arg(&checkout.desired_oid),
-            25,
-            32 * 1024,
-        );
-        if !output.is_ok_and(|output| output.status.success()) {
+    if restore.journal.state != State::Success {
+        if restore.journal.state == State::Started
+            && !checkout.reuse
+            && std::fs::symlink_metadata(root.path.join(&checkout.destination)).is_ok()
+        {
             transition(db, &mut restore, State::NeedsReview)?;
             return Err(store::error(
-                "Git worktree creation failed and may need review",
+                "a worktree may have been created before the restore was interrupted",
             ));
         }
+        let fresh = (!checkout.reuse).then_some(checkout.destination.as_str());
+        if repository::preflight(&root, saved, fresh).as_ref().ok() != Some(&checkout) {
+            transition(db, &mut restore, State::Conflict)?;
+            return Err(store::error(
+                "worktree or destination changed after preview",
+            ));
+        }
+        transition(db, &mut restore, State::Started)?;
+        if !checkout.reuse {
+            let repository = Repository::find(&root, &saved.worktree)?;
+            repository.config_safe()?;
+            let target = root.path.join(&checkout.destination);
+            let output = tools::bounded(
+                repository
+                    .command()
+                    .args(["worktree", "add", "--detach", "--"])
+                    .arg(&target)
+                    .arg(&checkout.desired_oid),
+                25,
+                32 * 1024,
+            );
+            if !output.is_ok_and(|output| output.status.success()) {
+                transition(db, &mut restore, State::NeedsReview)?;
+                return Err(store::error(
+                    "Git worktree creation failed and may need review",
+                ));
+            }
+            let metadata = store::file(&directory, &checkout.destination, true)?.metadata()?;
+            restore.journal.created_identity = Some((metadata.dev(), metadata.ino()));
+        }
+        transition(db, &mut restore, State::Success)?;
+    } else if checkout.reuse {
+        if repository::preflight(&root, saved, None).as_ref().ok() != Some(&checkout) {
+            return Err(store::error(
+                "saved worktree changed after the first restore step",
+            ));
+        }
+    } else {
         let metadata = store::file(&directory, &checkout.destination, true)?.metadata()?;
-        restore.journal.created_identity = Some((metadata.dev(), metadata.ino()));
+        if restore.journal.created_identity != Some((metadata.dev(), metadata.ino())) {
+            return Err(store::error(
+                "created worktree changed after the first restore step",
+            ));
+        }
     }
-    transition(db, &mut restore, State::Success)?;
-    if restore.plan.editor {
+    if restore.journal.editor == Some(State::Started) {
+        restore.journal.editor = Some(State::NeedsReview);
+        store::replace(db, KIND, id, &restore)?;
+    } else if restore.journal.editor == Some(State::Planned) {
         restore.journal.editor = Some(State::Started);
         store::replace(db, KIND, id, &restore)?;
         let layout = snapshot
@@ -250,7 +270,10 @@ fn apply(
         });
         store::replace(db, KIND, id, &restore)?;
     }
-    if restore.plan.terminal {
+    if restore.journal.terminal == Some(State::Started) {
+        restore.journal.terminal = Some(State::NeedsReview);
+        store::replace(db, KIND, id, &restore)?;
+    } else if restore.journal.terminal == Some(State::Planned) {
         restore.journal.terminal = Some(State::Started);
         store::replace(db, KIND, id, &restore)?;
         let layout = snapshot
@@ -265,7 +288,15 @@ fn apply(
             });
         store::replace(db, KIND, id, &restore)?;
     }
-    if let Some(compose) = &restore.plan.compose {
+    if restore.journal.services == Some(State::Started) {
+        restore.journal.services = Some(State::NeedsReview);
+        store::replace(db, KIND, id, &restore)?;
+    } else if restore.journal.services == Some(State::Planned) {
+        let compose = restore
+            .plan
+            .compose
+            .as_ref()
+            .ok_or_else(|| store::error("Compose plan is unavailable"))?;
         restore.journal.services = Some(State::Started);
         store::replace(db, KIND, id, &restore)?;
         restore.journal.services = Some(if compose.start(&root, &checkout).is_ok() {
@@ -276,6 +307,13 @@ fn apply(
         store::replace(db, KIND, id, &restore)?;
     }
     store::print(&restore)
+}
+
+fn pending_adapters(journal: &Journal) -> bool {
+    [journal.editor, journal.terminal, journal.services]
+        .into_iter()
+        .flatten()
+        .any(|state| matches!(state, State::Planned | State::Started))
 }
 
 fn rollback(locations: &Locations, db: &Db, id: &str, approval: &str) -> io::Result<()> {

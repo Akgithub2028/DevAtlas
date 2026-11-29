@@ -2,6 +2,7 @@
 import argparse
 import json
 import subprocess
+import sqlite3
 import tempfile
 from pathlib import Path
 
@@ -72,6 +73,32 @@ def main():
             (project / "stale").mkdir()
             assert atlas.run("restore", "apply", stale["plan"]["id"], "--approve", stale["hash"],
                              check=False).returncode != 0
+            # Recreate the durable state left after STARTED was committed and
+            # before Git ran. Reapplying the approved plan must resume the safe step.
+            resume = atlas.json("restore", "plan", snapshot["id"], "--fresh", "resume")
+            resume_id = resume["plan"]["id"]
+            db_path = Path(atlas.env["XDG_DATA_HOME"]) / "devatlas" / "community.sqlite"
+            with sqlite3.connect(db_path) as db:
+                resume["journal"]["state"] = "started"
+                db.execute("UPDATE records SET body=? WHERE id=?",
+                           (json.dumps(resume).encode(), resume_id))
+            applied = atlas.json("restore", "apply", resume_id, "--approve", resume["hash"])
+            assert applied["journal"]["state"] == "success", applied
+            assert (project / "resume" / "app.py").exists()
+            assert atlas.json("restore", "rollback", resume_id, "--approve", resume["hash"])["journal"]["state"] == "rolled_back"
+            # An interruption with an object present may represent user work.
+            ambiguous = atlas.json("restore", "plan", snapshot["id"], "--fresh", "ambiguous")
+            ambiguous_id = ambiguous["plan"]["id"]
+            (project / "ambiguous").mkdir()
+            (project / "ambiguous" / "preserve").write_text("original")
+            with sqlite3.connect(db_path) as db:
+                ambiguous["journal"]["state"] = "started"
+                db.execute("UPDATE records SET body=? WHERE id=?",
+                           (json.dumps(ambiguous).encode(), ambiguous_id))
+            assert atlas.run("restore", "apply", ambiguous_id, "--approve", ambiguous["hash"],
+                             check=False).returncode != 0
+            assert atlas.json("restore", "inspect", ambiguous_id)["journal"]["state"] == "needs_review"
+            assert (project / "ambiguous" / "preserve").read_text() == "original"
             git("config", "filter.fixture.process", "/bin/false")
             assert atlas.run("workspace", "preflight-git", snapshot["id"], "fresh", check=False).returncode != 0
             assert (project / "app.py").read_text() == "dirty unsaved work"
