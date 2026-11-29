@@ -216,6 +216,65 @@ async function preview(id) {
     }
 }
 
+async function showStorage() {
+    await daemonReady;
+    const root = roots.find(item => item.id === selectedRoot) ?? (roots.length === 1 ? roots[0] : null);
+    if (!root)
+        throw new Error('Select a workspace to review its storage');
+    const review = await request(['storage', 'review', root.id]);
+    const dialog = new Adw.Dialog({title: `Storage review · ${root.workspace}`, content_width: 740, content_height: 520});
+    const rows = new Gtk.Box({orientation: Gtk.Orientation.VERTICAL, spacing: 12,
+        margin_top: 18, margin_bottom: 18, margin_start: 18, margin_end: 18});
+    const add = text => rows.append(label(text, {wrap: true, wrap_mode: Pango.WrapMode.WORD_CHAR, selectable: true}));
+    const metadata = new Intl.NumberFormat();
+    add(`${review.exact_groups.length} exact duplicate groups · ${metadata.format(review.hashed_bytes)} bytes checked`);
+    if (review.partial)
+        add('Duplicate review reached its hashing limit');
+    for (const group of review.exact_groups) {
+        add(`${metadata.format(group.bytes)} bytes per file · ${group.distinct_inodes} distinct inodes\n` +
+            group.copies.map(item => `${item.path}${item.protected ? ' · protected' : ''}`).join('\n'));
+    }
+    for (const item of review.candidates) {
+        const use = item.last_recorded_use_utc_ms ? new Date(item.last_recorded_use_utc_ms).toLocaleString() : 'unknown';
+        add(`${item.path} · ${item.reason.replaceAll('_', ' ')} · last recorded use ${use}${item.protected ? ' · protected' : ''}`);
+    }
+    for (const pair of review.screenshot_variants) {
+        const compare = new Gtk.Button({label: `Compare ${pair.paths[0]} and ${pair.paths[1]}`, halign: Gtk.Align.START});
+        compare.connect('clicked', async () => {
+            try {
+                const images = await Promise.all(pair.paths.map(async path => {
+                    const file = Gio.File.new_for_path(root.path).resolve_relative_path(path);
+                    const found = await request(['inspect', '--', file.get_path()]);
+                    const hit = found.hits[0];
+                    if (!hit || hit.root !== root.id)
+                        throw new Error('Screenshot is no longer in this workspace');
+                    const preview = await request(['preview', '--deadline-ms', '7000', hit.id]);
+                    const bytes = Uint8Array.from(preview.preview_png.match(/../g), value => Number.parseInt(value,16));
+                    const picture = Gtk.Picture.new_for_paintable(Gdk.Texture.new_from_bytes(GLib.Bytes.new(bytes)));
+                    accessible(picture, path);
+                    picture.set_size_request(220, 170);
+                    picture.set_can_shrink(true);
+                    picture.set_hexpand(true);
+                    return picture;
+                }));
+                const comparison = new Gtk.Box({spacing: 8, homogeneous: true});
+                for (const picture of images)
+                    comparison.append(picture);
+                rows.insert_child_after(comparison, compare);
+                compare.set_sensitive(false);
+            } catch (error) {
+                toast(error.message);
+            }
+        });
+        rows.append(compare);
+    }
+    const toolbar = new Adw.ToolbarView();
+    toolbar.add_top_bar(new Adw.HeaderBar());
+    toolbar.set_content(new Gtk.ScrolledWindow({child: rows, vexpand: true}));
+    dialog.set_child(toolbar);
+    dialog.present(window);
+}
+
 async function showTimeline() {
     await daemonReady;
     const root = roots.find(item => item.id === selectedRoot) ?? (roots.length === 1 ? roots[0] : null);
@@ -658,6 +717,10 @@ function activate() {
             tooltip_text: 'Workspace timeline'}), 'Workspace timeline');
         timelineButton.connect('clicked', () => showTimeline().catch(error => toast(error.message)));
         header.pack_end(timelineButton);
+        const storageButton = accessible(new Gtk.Button({icon_name: 'drive-harddisk-symbolic',
+            tooltip_text: 'Storage review'}), 'Storage review');
+        storageButton.connect('clicked', () => showStorage().catch(error => toast(error.message)));
+        header.pack_end(storageButton);
     }
 
     const surface = new Gtk.Box({

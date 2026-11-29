@@ -240,7 +240,7 @@ fn perceptual_hash(file: &File) -> io::Result<u64> {
         return Err(store::error("invalid fingerprint dimensions"));
     }
     let mut hash = 0;
-    for row in bytes.chunks_exact(9) {
+    for row in bytes.as_chunks::<9>().0 {
         for pair in row.windows(2) {
             hash = (hash << 1) | u64::from(pair[0] > pair[1]);
         }
@@ -312,7 +312,7 @@ fn preview(
 ) -> io::Result<()> {
     if paths.is_empty()
         || paths.len() > 16
-        || paths.iter().any(|path| *path == keeper)
+        || paths.contains(&keeper)
         || paths.iter().collect::<BTreeSet<_>>().len() != paths.len()
     {
         return Err(store::error(
