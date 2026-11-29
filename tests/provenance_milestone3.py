@@ -99,6 +99,41 @@ def main():
             graph = atlas.json("lineage", root, "output")
             assert graph["producer_state"] == "observed", graph
             assert len([edge for edge in graph["edges"] if edge["relation"] == "produced"]) == 2
+            exported = atlas.json("lineage", "export", root, "output")
+            imported = subprocess.run([atlas.bin_dir / "devatlas", "lineage", "import", root],
+                                      env=atlas.env, text=True, input=json.dumps(exported), capture_output=True)
+            assert imported.returncode == 0, imported.stderr
+            attributed = atlas.json("lineage", root, "output")
+            assert any(edge["evidence"] == "attributed" for edge in attributed["edges"])
+            exported["edges"][0]["path"] = "../outside"
+            denied = subprocess.run([atlas.bin_dir / "devatlas", "lineage", "import", root],
+                                    env=atlas.env, text=True, input=json.dumps(exported), capture_output=True)
+            assert denied.returncode != 0
+            # Two unrelated processes span the same output mutation.
+            concurrent = []
+            try:
+                for _ in range(2):
+                    proc = subprocess.Popen(
+                        [atlas.bin_dir / "devatlas", *run, "--output", "contested",
+                         "--", "/bin/sleep", "1"], env=atlas.env,
+                        stderr=subprocess.PIPE, text=True,
+                    )
+                    concurrent.append(proc)
+                    assert proc.stderr.readline().startswith("devatlas run ")
+                (project / "contested").write_text("unrelated process wrote this")
+                for proc in concurrent:
+                    assert proc.wait(timeout=5) == 0
+                history = atlas.json("lineage", root, "contested")
+                assert history["producer_state"] == "competing", history
+                assert len(history["competing_candidates"]) == 2
+                assert not any(edge["evidence"] == "observed" for edge in history["edges"])
+            finally:
+                for proc in concurrent:
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.wait(timeout=5)
+                    proc.stderr.close()
+
             assert atlas.run("artifact", "register", "output", "output", check=False).returncode != 0
             assert atlas.run(*run, "--artifacts", "on", "--", atlas.bin_dir / "devatlas",
                              "artifact", "register", "output", "output", check=False).returncode != 0
