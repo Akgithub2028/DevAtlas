@@ -27,15 +27,16 @@ pub(crate) fn executable() -> Option<PathBuf> {
 pub(crate) fn append(
     data: &Path,
     input: &Input<'_>,
-    coverage_seconds: u64,
+    begin_ms: u64,
+    end_ms: u64,
     output: &mut Extraction,
 ) -> Result<(), Error> {
     let pack = packs::path(data, "whisper").ok_or(Error::Unavailable)?;
     let model = pack.join("ggml-tiny-q5_1.bin");
     let runtime = executable().ok_or(Error::Unavailable)?;
     let mut spoken = Vec::new();
-    for offset in (0..coverage_seconds).step_by(STEP as usize) {
-        let length = WINDOW.min(coverage_seconds - offset);
+    for offset in (begin_ms..end_ms).step_by((STEP * 1000) as usize) {
+        let length = (WINDOW * 1000).min(end_ms - offset);
         let audio = crate::media::audio_window(input, offset, length)?;
         if quiet(&audio) {
             continue;
@@ -71,7 +72,7 @@ pub(crate) fn append(
             [Some(&pack), None],
         )?;
         let lines = std::str::from_utf8(&raw).map_err(|_| Error::Decode)?;
-        collect(lines, offset * 1000, (offset + length) * 1000, &mut spoken);
+        collect(lines, offset, offset + length, &mut spoken);
     }
     spoken.sort_by_key(|segment| (segment.start, segment.end));
     for phrase in spoken {

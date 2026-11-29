@@ -191,6 +191,19 @@ pub(crate) fn dependency(
                 candidates.push(path.join(format!("index.{ext}")));
             }
         }
+        "go" => {
+            let path = parent
+                .ancestors()
+                .find_map(|prefix| go_manifest(directory, prefix, name));
+            return (
+                if path.is_some() {
+                    "resolved"
+                } else {
+                    "unresolved"
+                },
+                path,
+            );
+        }
         "py" => {
             let mut prefix = Path::new("");
             let dots = name.bytes().take_while(|&b| b == b'.').count();
@@ -258,6 +271,55 @@ fn relative_path(path: &Path) -> Option<std::path::PathBuf> {
         }
     }
     (!relative.as_os_str().is_empty()).then_some(relative)
+}
+
+pub(crate) fn go_manifest(
+    directory: &std::fs::File,
+    base: &Path,
+    import: &str,
+) -> Option<std::path::PathBuf> {
+    let manifest = base.join("go.mod");
+    if !crate::policy::path_allowed(directory, &manifest).ok()? {
+        return None;
+    }
+    let file = linux::open_beneath(directory, &manifest, false).ok()?;
+    let bytes = linux::read_bounded(&file, 16 * 1024).ok()?;
+    if bytes.len() > 16 * 1024 {
+        return None;
+    }
+    let module = std::str::from_utf8(&bytes)
+        .ok()?
+        .lines()
+        .find_map(|line| {
+            let mut words = line.split_whitespace();
+            (words.next()? == "module").then(|| words.next()).flatten()
+        })?
+        .trim_matches('"');
+    let path = if module == import {
+        base.to_owned()
+    } else {
+        let suffix = import.strip_prefix(module)?.strip_prefix('/')?;
+        base.join(relative_path(Path::new(suffix))?)
+    };
+    if !path.as_os_str().is_empty()
+        && !crate::policy::path_allowed_as(directory, &path, true).ok()?
+    {
+        return None;
+    }
+    let directory_fd = linux::open_beneath(directory, &path, true).ok()?;
+    let has_go = std::fs::read_dir(linux::fd_path(&directory_fd))
+        .ok()?
+        .take(64)
+        .flatten()
+        .any(|entry| {
+            entry.file_type().is_ok_and(|kind| kind.is_file())
+                && Path::new(&entry.file_name())
+                    .extension()
+                    .is_some_and(|ext| ext == "go")
+                && crate::policy::path_allowed(directory, &path.join(entry.file_name()))
+                    .unwrap_or(false)
+        });
+    has_go.then_some(path)
 }
 
 #[cfg(test)]

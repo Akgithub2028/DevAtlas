@@ -57,6 +57,8 @@ struct Job {
     stamp: Stamp,
     root: Root,
     kind: String,
+    lsp: Vec<u8>,
+    window: Option<(u64, u64)>,
 }
 
 impl Job {
@@ -87,13 +89,20 @@ impl Job {
             deadline: Instant::now() + Duration::from_secs(22),
             cancelled: &|| cancelled.load(Ordering::Relaxed),
         };
-        let result = extract::run(
-            &self.kind,
-            &input,
-            self.root.notebook_outputs,
-            &self.relative,
-            data,
-        );
+        let mut result = if self.window.is_some() {
+            crate::media::extract(&input, &self.kind, data, self.window)
+        } else {
+            extract::run(
+                &self.kind,
+                &input,
+                self.root.notebook_outputs,
+                &self.relative,
+                data,
+            )
+        };
+        if let Ok(result) = &mut result {
+            crate::lsp::append(&file, &self.lsp, result);
+        }
         if self.open().is_none() {
             return Err(Error::Cancelled);
         }
@@ -165,9 +174,11 @@ impl Enricher {
             self.checked = Some(Instant::now());
         }
         let mut row = db.prepare(
-            "SELECT f.id,f.rev,f.path,f.dev,f.ino,f.size,f.mtime,f.ctime,f.root,f.kind
+            "SELECT f.id,f.rev,f.path,f.dev,f.ino,f.size,f.mtime,f.ctime,f.root,f.kind,l.body,coalesce(m.start,0),coalesce(m.end,0)
             FROM enrichments e JOIN files f ON f.id=e.id AND f.rev=e.rev
             JOIN roots r ON r.id=f.root JOIN jobs j ON j.root=r.id
+            LEFT JOIN lsp_metadata l ON l.file=f.id AND l.rev=f.rev
+            LEFT JOIN media_requests m ON m.file=f.id AND m.rev=f.rev
             WHERE e.state='queued' AND r.coverage IN ('current','polling','partial')
             AND j.state='succeeded' ORDER BY e.id LIMIT 1",
         )?;
@@ -184,6 +195,8 @@ impl Enricher {
             stamp: catalog::stamp(&row, 3),
             root: root.clone(),
             kind: row.text(9),
+            lsp: row.blob(10).to_vec(),
+            window: (row.int(12) > 0).then(|| (row.int(11) as u64, row.int(12) as u64)),
         };
         let (send, receive) = mpsc::sync_channel(1);
         let cancelled = Arc::new(AtomicBool::new(false));
@@ -282,6 +295,27 @@ fn save(
     result: std::result::Result<Extraction, Error>,
     fingerprint: i64,
 ) -> Result<()> {
+    if job.window.is_none()
+        && matches!(job.kind.as_str(), "audio" | "video")
+        && db.scalar(
+            "SELECT EXISTS(SELECT 1 FROM media_requests WHERE file=?1 AND rev=?2)",
+            &[Int(job.id), Int(job.rev)],
+        )? != 0
+    {
+        return Ok(());
+    }
+    if job.kind == "code" {
+        let mut current = db.prepare("SELECT body FROM lsp_metadata WHERE file=?1 AND rev=?2")?;
+        current.bind(&[Int(job.id), Int(job.rev)])?;
+        let current_body = if current.next()? {
+            current.blob(0)
+        } else {
+            &[]
+        };
+        if current_body != job.lsp {
+            return Ok(());
+        }
+    }
     let (mut state, mut result) = match result {
         Ok(extracted) => (
             if extracted.partial {
@@ -307,6 +341,37 @@ fn save(
         result = Extraction::default();
         state = "source_unavailable";
     }
+    let mut previous_size = 0;
+    if let Some((start, end)) = job.window {
+        let mut prior = db.prepare(
+            "SELECT e.body,e.anchors FROM enrichments e JOIN media_requests m ON m.file=e.id
+            WHERE e.id=?1 AND e.rev=?2 AND m.rev=?2 AND m.start=?3 AND m.end=?4",
+        )?;
+        prior.bind(&[
+            Int(job.id),
+            Int(job.rev),
+            Int(start as i64),
+            Int(end as i64),
+        ])?;
+        if !prior.next()? {
+            return Ok(());
+        }
+        let body = prior.text(0);
+        previous_size = body.len() as i64;
+        let spans = serde_json::from_str::<Vec<Span>>(&prior.text(1)).unwrap_or_default();
+        for span in spans {
+            let Some(text) = body.get(span.start..span.end) else {
+                continue;
+            };
+            if !result.chunks.iter().any(|(known, anchor)| {
+                known == text
+                    && anchor.start_ms == span.anchor.start_ms
+                    && anchor.end_ms == span.anchor.end_ms
+            }) {
+                result.push(text, span.anchor);
+            }
+        }
+    }
     let size: i64 = result
         .chunks
         .iter()
@@ -324,7 +389,7 @@ fn save(
             WHERE e.body<>'' AND f.root=?1",
             &[Text(&job.root.id)],
         )?;
-        if size + total > 48_000_000 || size + scoped > 12_000_000 {
+        if size + total - previous_size > 48_000_000 || size + scoped - previous_size > 12_000_000 {
             result = Extraction::default();
             state = "content_quota";
         }
@@ -353,6 +418,10 @@ fn save(
         )?;
         if db.scalar("SELECT changes()", &[])? > 0 && !body.is_empty() {
             db.run("INSERT INTO changes(file_id) VALUES(?1)", &[Int(job.id)])?;
+        }
+        if let Some((start, end)) = job.window {
+            db.run("DELETE FROM media_requests WHERE file=?1 AND rev=?2 AND start=?3 AND end=?4",
+                &[Int(job.id), Int(job.rev), Int(start as i64), Int(end as i64)])?;
         }
         Ok(())
     })

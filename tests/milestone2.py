@@ -45,6 +45,17 @@ def captioned_video(root):
     ], check=True)
 
 
+def late_caption(root):
+    captions = root.parent / "late.srt"
+    captions.write_text("1\n00:01:05,250 --> 00:01:06,750\nLate window calibration\n")
+    subprocess.run([
+        "/usr/bin/ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin",
+        "-f", "lavfi", "-i", "color=c=navy:s=64x48:r=1:d=70",
+        "-i", str(captions), "-threads", "1", "-c:v", "mpeg4", "-g", "1",
+        "-c:s", "srt", str(root / "late.mkv"),
+    ], check=True)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--bin-dir", default="target/debug")
@@ -62,6 +73,7 @@ def main():
         (root / "limits.json").write_text('{"batch_size": 32}\n')
         (root / "runtime.ini").write_text('[input]\nwindow_ms=2500\n')
         captioned_video(root)
+        late_caption(root)
         for name in ("short.wav", "short.mp3", "short.flac", "silent.mp4", "silent.webm"):
             if name.startswith("short"):
                 media = ["-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono"]
@@ -70,6 +82,8 @@ def main():
             subprocess.run(["/usr/bin/ffmpeg", "-v", "error", "-threads", "1", *media,
                             "-t", "1", "-threads", "1", str(root / name)], check=True)
         (root / "context.py").write_text("CONTEXT = 1\n")
+        (root / "extension.go").write_text('package local\nimport "example.net/tool/dep"\n')
+        (root / "alias.py").write_text("service_alias = enabled\n")
         (root / "kernels.py").write_text("import context\ndef recover_precision(tensor):\n    return tensor\n")
         (root / "debug.ipynb").write_text(json.dumps({"nbformat": 4, "cells": [
             {"cell_type": "markdown", "id": "incident-title", "source": ["Observed quartz variance"]},
@@ -133,6 +147,15 @@ def main():
             caption = eventually(lambda: atlas.json("search", "precision fallback")["hits"])[0]
             assert caption["location"]["kind"] == "media", caption
             assert caption["location"]["start_ms"] == 1250 and caption["location"]["end_ms"] == 2750, caption
+            assert not atlas.json("search", "--literal", "Late window calibration")["hits"]
+            media_id = atlas.json("search", "name:late.mkv")["hits"][0]["id"]
+            atlas.json("analyze-media", media_id, "--start-ms", "63000", "--end-ms", "69000")
+            late = eventually(lambda: atlas.json("search", "--literal", "Late window calibration")["hits"])[0]
+            assert late["location"]["start_ms"] == 65250 and late["location"]["end_ms"] == 66750, late
+            analyzed = atlas.json("hit", late["id"])["hits"][0]["media_coverage"]
+            assert {"start_ms": 63000, "end_ms": 69000, "speech": "captions"} in analyzed
+            assert atlas.run("analyze-media", media_id, "--start-ms", "100", "--end-ms", "90000",
+                             check=False).returncode
             symbol = atlas.json("search", "symbol:recover_precision")["hits"][0]
             assert symbol["location"]["kind"] == "symbol" and symbol["line"] == 2, symbol
             assert atlas.json("resolve", symbol["id"])["hits"][0]["location"]["column"] == 5
@@ -144,6 +167,27 @@ def main():
                 config = atlas.json("search", f"key:{key}")["hits"][0]
                 assert config["location"]["kind"] == "config_key", config
                 assert config["location"]["symbol"] == key
+            go_root = base / "go-project"
+            (go_root / "dep").mkdir(parents=True)
+            (go_root / "go.mod").write_text("module example.net/tool\n")
+            (go_root / "dep/api.go").write_text("package dep\n")
+            go_id = atlas.add(go_root)
+            atlas.wait(go_id)
+            cross = atlas.json("search", "--workspace", "incident", "import:example.net/tool/dep")["hits"][0]
+            assert cross["location"]["dependency_path"] == str(go_root / "dep"), cross
+            local = atlas.json("search", "--root", root_id, "import:example.net/tool/dep")["hits"][0]
+            assert local["location"]["dependency_state"] == "unresolved"
+            lsp = base / "lsp.json"
+            start = {"line": 0, "character": 0}
+            lsp.write_text(json.dumps([{
+                "name": "service_alias",
+                "range": {"start": start, "end": {"line": 0, "character": 23}},
+                "selectionRange": {"start": start, "end": {"line": 0, "character": 13}},
+            }]))
+            atlas.json("lsp-import", root / "alias.py", lsp)
+            exported = eventually(lambda: atlas.json("search", "symbol:service_alias")["hits"])
+            assert exported[0]["location"]["line"] == 1
+            assert atlas.run("lsp-import", lsp, lsp, check=False).returncode
             cell = atlas.json("search", "quartz variance")["hits"][0]
             assert cell["location"]["cell"] == "incident-title", cell
             legacy = atlas.json("search", "--literal", "calibrated_tensor")["hits"][0]
@@ -182,6 +226,21 @@ def main():
             opt_in = eventually(lambda: atlas.json("search", "--root", output_id, "sensitive output token")["hits"])
             assert opt_in[0]["location"]["kind"] == "notebook_cell"
             assert not atlas.json("search", "--root", output_id, "dangerous markup")["hits"]
+            if args.ocr_pack and args.ocr_runtime:
+                stable = atlas.json("search", "--root", output_id, "sensitive output token")["hits"][0]
+                revision = next(p["revision"] for p in atlas.json("status")["models"]["packs"] if p["name"] == "ocr")
+                weights = atlas.directory / "data/devatlas/models/ocr" / revision / "eng.traineddata"
+                weights.rename(weights.with_suffix(".disabled"))
+                atlas.stop()
+                atlas.start()
+                eventually(lambda: atlas.json("search", "name:screen.png")["hits"][0]["state"] == "decoder_unavailable")
+                assert atlas.json("hit", stable["id"])["hits"][0]["location"] == stable["location"]
+                atlas.run("models", "import", "ocr", args.ocr_pack)
+                atlas.stop()
+                atlas.start()
+                eventually(lambda: atlas.json("search", "CUDASCREEN TOKEN")["hits"])
+                assert atlas.json("hit", stable["id"])["hits"]
+                print("Verified targeted OCR reprocessing and unrelated locator stability")
             os.unlink(root / "report.pdf")
             assert atlas.run("resolve", hit["id"], check=False).returncode
             atlas.json("roots", "remove", root_id)

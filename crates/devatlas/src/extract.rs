@@ -28,6 +28,7 @@ pub(crate) struct Anchor {
     pub confidence: u32,
     pub symbol: String,
     pub oid: String,
+    pub speech_coverage: String,
 }
 
 #[derive(Default)]
@@ -115,7 +116,7 @@ pub(crate) fn run(
         "code" => crate::code::extract(path, input),
         "config" => crate::config_keys::extract(path, input),
         "notebook" => crate::notebook::extract(input, notebook_outputs),
-        "audio" | "video" => crate::media::extract(input, kind, data),
+        "audio" | "video" => crate::media::extract(input, kind, data, None),
         "image" => {
             let mut output = Extraction::default();
             let image = input.decode(

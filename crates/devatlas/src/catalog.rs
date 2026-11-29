@@ -158,7 +158,7 @@ impl Storage {
     pub(crate) fn writer(&self) -> Result<Db> {
         let db = Db::open(&self.dir.join("catalog.sqlite"), true)?;
         let version = db.scalar("PRAGMA user_version", &[])?;
-        if version > 12 {
+        if version > 14 {
             return Err(Error(17));
         }
         db.exec(
@@ -203,6 +203,13 @@ impl Storage {
             if version < 12 {
                 db.exec("ALTER TABLE roots ADD COLUMN git_history_limit INTEGER NOT NULL DEFAULT 1000;
                     PRAGMA user_version=12")?;
+            }
+            if version < 13 {
+                db.exec(crate::lsp::SCHEMA)?;
+            }
+            if version < 14 {
+                db.exec(crate::media_ranges::SCHEMA)?;
+                db.exec("PRAGMA user_version=14")?;
             }
             Ok(())
         })?;

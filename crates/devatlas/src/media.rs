@@ -78,6 +78,7 @@ pub(crate) fn extract(
     input: &Input<'_>,
     kind: &str,
     data: &std::path::Path,
+    window: Option<(u64, u64)>,
 ) -> Result<Extraction, Error> {
     let info = ffprobe(
         input,
@@ -97,8 +98,14 @@ pub(crate) fn extract(
         .as_ref()
         .and_then(|f| seconds(f.start_time.as_deref()?))
         .unwrap_or(0.0);
+    let (begin, end) = window.unwrap_or((0, COVERAGE_SECONDS * 1000));
+    let end = duration.map_or(end, |value| end.min(millis(value)));
+    if begin >= end {
+        return Err(Error::Unavailable);
+    }
+    let length = end - begin;
     let mut result = Extraction::default();
-    result.partial = duration.is_none_or(|seconds| seconds > COVERAGE_SECONDS as f64);
+    result.partial = begin > 0 || duration.is_none_or(|seconds| millis(seconds) > end);
     let codecs = probe
         .streams
         .iter()
@@ -106,25 +113,36 @@ pub(crate) fn extract(
         .take(16)
         .collect::<Vec<_>>()
         .join(" ");
-    result.push(
-        &format!("{kind} {codecs}"),
-        Anchor {
-            kind: "media".into(),
-            end_ms: duration.map_or(0, millis),
-            ..Anchor::default()
-        },
-    );
+    if window.is_none() {
+        result.push(
+            &format!("{kind} {codecs}"),
+            Anchor {
+                kind: "media".into(),
+                end_ms: duration.map_or(0, millis),
+                ..Anchor::default()
+            },
+        );
+    }
 
     let captioned = if probe.streams.iter().any(|s| s.codec_type == "subtitle") {
         match ffmpeg(
             input,
-            &[],
-            &["-map", "0:s:0", "-t", "60", "-c:s", "srt", "-f", "srt"],
+            &["-ss", &clock_arg(begin)],
+            &[
+                "-map",
+                "0:s:0",
+                "-t",
+                &clock_arg(length),
+                "-c:s",
+                "srt",
+                "-f",
+                "srt",
+            ],
             192 * 1024,
         ) {
             Ok(bytes) => {
                 let before = result.chunks.len();
-                append_captions(&bytes, &mut result)?;
+                append_captions(&bytes, begin, length, &mut result)?;
                 result.chunks.len() > before
             }
             Err(Error::Cancelled) => return Err(Error::Cancelled),
@@ -136,18 +154,32 @@ pub(crate) fn extract(
     } else {
         false
     };
-    if !captioned && probe.streams.iter().any(|s| s.codec_type == "audio") {
-        let coverage = duration.map_or(COVERAGE_SECONDS, |s| {
-            (s.ceil() as u64).min(COVERAGE_SECONDS)
-        });
-        match crate::speech::append(data, input, coverage, &mut result) {
-            Ok(()) => {}
+    let coverage = if captioned {
+        "captions"
+    } else if probe.streams.iter().any(|s| s.codec_type == "audio") {
+        match crate::speech::append(data, input, begin, end, &mut result) {
+            Ok(()) => "asr",
             Err(Error::Cancelled) => return Err(Error::Cancelled),
-            Err(_) => result.partial = true,
+            Err(_) => {
+                result.partial = true;
+                "gap"
+            }
         }
-    }
+    } else {
+        "no_audio"
+    };
+    result.push(
+        "Media analysis interval",
+        Anchor {
+            kind: "media_coverage".into(),
+            start_ms: begin,
+            end_ms: end,
+            speech_coverage: coverage.into(),
+            ..Anchor::default()
+        },
+    );
     if kind == "video" {
-        match keyframes(input, data, origin, &mut result) {
+        match keyframes(input, data, origin, (begin, end), &mut result) {
             Ok(()) => {}
             Err(Error::Cancelled) => return Err(Error::Cancelled),
             Err(_) => result.partial = true,
@@ -159,14 +191,14 @@ pub(crate) fn extract(
 pub(crate) fn audio_window(input: &Input<'_>, offset: u64, length: u64) -> Result<Vec<u8>, Error> {
     ffmpeg(
         input,
-        &["-ss", &offset.to_string()],
+        &["-ss", &clock_arg(offset)],
         &[
             "-map",
             "0:a:0",
             "-vn",
             "-sn",
             "-t",
-            &length.to_string(),
+            &clock_arg(length),
             "-ar",
             "16000",
             "-ac",
@@ -178,6 +210,10 @@ pub(crate) fn audio_window(input: &Input<'_>, offset: u64, length: u64) -> Resul
         ],
         1_000_000,
     )
+}
+
+fn clock_arg(milliseconds: u64) -> String {
+    format!("{}.{:03}", milliseconds / 1000, milliseconds % 1000)
 }
 
 fn seconds(value: &str) -> Option<f64> {
@@ -195,6 +231,7 @@ fn keyframes(
     input: &Input<'_>,
     data: &std::path::Path,
     origin: f64,
+    window: (u64, u64),
     output: &mut Extraction,
 ) -> Result<(), Error> {
     let frames = ffprobe(
@@ -207,7 +244,11 @@ fn keyframes(
             "-skip_frame",
             "nokey",
             "-read_intervals",
-            "%+60",
+            &format!(
+                "{}%+{}",
+                clock_arg(window.0),
+                clock_arg(window.1 - window.0)
+            ),
             "-show_entries",
             "frame=best_effort_timestamp_time",
         ],
@@ -223,12 +264,12 @@ fn keyframes(
                 .map(|time| (time - origin).max(0.0))
         });
     let mut sampled = 0;
-    let mut next = 0.0;
+    let mut next = window.0 as f64 / 1000.0;
     for stamp in stamps {
         if stamp < next {
             continue;
         }
-        if sampled == FRAME_LIMIT || stamp >= COVERAGE_SECONDS as f64 {
+        if sampled == FRAME_LIMIT || millis(stamp) >= window.1 {
             break;
         }
         sampled += 1;
@@ -271,7 +312,12 @@ fn keyframes(
     Ok(())
 }
 
-fn append_captions(bytes: &[u8], output: &mut Extraction) -> Result<(), Error> {
+fn append_captions(
+    bytes: &[u8],
+    offset: u64,
+    limit: u64,
+    output: &mut Extraction,
+) -> Result<(), Error> {
     let text = std::str::from_utf8(bytes)
         .map_err(|_| Error::Decode)?
         .replace("\r\n", "\n");
@@ -286,7 +332,7 @@ fn append_captions(bytes: &[u8], output: &mut Extraction) -> Result<(), Error> {
         let Some((start, end)) = timestamp(start).zip(timestamp(end)) else {
             continue;
         };
-        if end <= start || start >= COVERAGE_SECONDS * 1000 {
+        if end <= start || start >= limit {
             continue;
         }
         let text = lines.collect::<Vec<_>>().join("\n");
@@ -294,8 +340,8 @@ fn append_captions(bytes: &[u8], output: &mut Extraction) -> Result<(), Error> {
             &markup.replace_all(&text, ""),
             Anchor {
                 kind: "media".into(),
-                start_ms: start,
-                end_ms: end.min(COVERAGE_SECONDS * 1000),
+                start_ms: offset + start,
+                end_ms: offset + end.min(limit),
                 ..Anchor::default()
             },
         );
@@ -321,6 +367,8 @@ mod tests {
         let mut output = Extraction::default();
         append_captions(
             b"1\r\n00:00:02,250 --> 00:00:04,500\r\n<i>kernel timed out</i>\r\n",
+            0,
+            COVERAGE_SECONDS * 1000,
             &mut output,
         )
         .unwrap();

@@ -30,7 +30,9 @@ devatlas search --image-example FILE [FILTERS]
 devatlas hit HIT_ID
 devatlas resolve HIT_ID
 devatlas preview HIT_ID
+devatlas analyze-media HIT_ID --start-ms N --end-ms N
 devatlas inspect PATH
+devatlas lsp-import SOURCE DOCUMENT_SYMBOLS_JSON
 devatlas cancel REQUEST_ID
 devatlas models list
 devatlas models import PACK DIRECTORY
@@ -190,7 +192,9 @@ fn run() -> Result<(), String> {
         Some("hit") => ipc::HIT,
         Some("resolve") => ipc::RESOLVE,
         Some("inspect") => ipc::INSPECT,
+        Some("lsp-import") => ipc::LSP_IMPORT,
         Some("preview") => ipc::PREVIEW,
+        Some("analyze-media") => ipc::MEDIA_RANGE,
         Some("enrichment") => ipc::ENRICHMENT,
         Some("cancel") => ipc::CANCEL,
         _ => return Err("unknown command, use --help".into()),
@@ -275,6 +279,12 @@ fn run() -> Result<(), String> {
             }
             Some("--cursor") if request.op == ipc::SEARCH => request.cursor = next()?,
             Some("--deadline-ms") => request.deadline_ms = integer(&next()?, 1, 30_000)?,
+            Some("--start-ms") if request.op == ipc::MEDIA_RANGE => {
+                request.start_ms = integer(&next()?, 0, 86_400_000)?
+            }
+            Some("--end-ms") if request.op == ipc::MEDIA_RANGE => {
+                request.end_ms = integer(&next()?, 1, 86_400_000)?
+            }
             Some("--request-id") => request.id = integer(&next()?, 1, u64::MAX)?,
             Some(other) if other.starts_with('-') => {
                 return Err(format!("unknown option {other:?}"))
@@ -283,6 +293,20 @@ fn run() -> Result<(), String> {
         }
     }
     match request.op {
+        ipc::LSP_IMPORT => {
+            use std::io::Read;
+            if positional.len() != 2 {
+                return Err("expected lsp-import SOURCE DOCUMENT_SYMBOLS_JSON".into());
+            }
+            let source =
+                std::path::absolute(Path::new(&positional[0])).map_err(|e| e.to_string())?;
+            request.path = source.as_os_str().as_bytes().to_vec();
+            let input = std::fs::File::open(&positional[1]).map_err(|e| e.to_string())?;
+            input
+                .take(128 * 1024 + 1)
+                .read_to_end(&mut request.payload)
+                .map_err(|e| e.to_string())?;
+        }
         ipc::ADD_ROOT | ipc::INSPECT => {
             let path = PathBuf::from(one(&positional)?);
             let path = if path.is_absolute() {
@@ -321,7 +345,7 @@ fn run() -> Result<(), String> {
         ipc::REMOVE_ROOT => {
             request.root = one(&positional)?.to_str().ok_or("invalid root ID")?.into()
         }
-        ipc::HIT | ipc::RESOLVE | ipc::PREVIEW | ipc::CANCEL => {
+        ipc::HIT | ipc::RESOLVE | ipc::PREVIEW | ipc::CANCEL | ipc::MEDIA_RANGE => {
             request.hit = one(&positional)?
                 .to_str()
                 .ok_or("invalid identifier")?
@@ -504,7 +528,7 @@ fn print_response(response: &Response, op: u64, json: bool) {
             .hits
             .iter()
             .map(|h| {
-                let location = h.locations.first().map(|l| serde_json::json!({
+                let location = h.locations.iter().find(|l| l.kind != "media_coverage").map(|l| serde_json::json!({
                 "kind": l.kind, "page": l.page, "cell": l.cell, "index": l.index,
                 "line": l.line, "column": l.column, "start_ms": l.start_ms, "end_ms": l.end_ms,
                 "bbox": [l.x, l.y, l.width, l.height], "confidence": l.confidence,
@@ -514,12 +538,17 @@ fn print_response(response: &Response, op: u64, json: bool) {
                 "dependency_path": String::from_utf8_lossy(&l.dependency_path),
                 "dependency_path_bytes": linux::hex(&l.dependency_path),
             }));
+                let media_coverage: Vec<_> = h.locations.iter()
+                    .filter(|l| l.kind == "media_coverage")
+                    .map(|l| serde_json::json!({"start_ms": l.start_ms, "end_ms": l.end_ms,
+                        "speech": l.speech_coverage})).collect();
                 serde_json::json!({
                     "id": h.id, "root": h.root, "workspace": h.workspace,
                     "path": String::from_utf8_lossy(&h.path), "path_bytes": linux::hex(&h.path),
                     "kind": h.kind, "revision": h.revision, "line": h.line, "offset": h.offset,
                     "snippet": h.snippet, "match_start": h.match_start, "match_end": h.match_end,
                     "state": h.state, "location": location, "evidence": h.evidence,
+                    "media_coverage": media_coverage,
                 })
             })
             .collect();

@@ -655,7 +655,16 @@ fn candidate(
                 if selected && (matched.is_some() || !selectors.is_empty()) {
                     let mut hit =
                         enriched_hit(stmt, root, relative, chunk, matched, index, span.anchor);
-                    dependency(&mut hit, root, dir, relative);
+                    dependency(
+                        &mut hit,
+                        root,
+                        dir,
+                        relative,
+                        roots
+                            .iter()
+                            .map(|(root, _)| *root)
+                            .filter(|other| req.root.is_empty() || other.id == req.root),
+                    );
                     return Ok(Some(hit));
                 }
             }
@@ -753,6 +762,27 @@ fn spans(stmt: &Stmt<'_>) -> Vec<crate::enrichment::Span> {
     serde_json::from_str(&stmt.text(16)).unwrap_or_default()
 }
 
+fn media_coverage(hit: &mut Hit, row: &Stmt<'_>) {
+    if !matches!(hit.kind.as_str(), "audio" | "video") {
+        return;
+    }
+    hit.locations.extend(
+        spans(row)
+            .into_iter()
+            .filter_map(|span| {
+                let a = span.anchor;
+                (a.kind == "media_coverage").then(|| ipc::Location {
+                    kind: a.kind,
+                    start_ms: a.start_ms,
+                    end_ms: a.end_ms,
+                    speech_coverage: a.speech_coverage,
+                    ..ipc::Location::default()
+                })
+            })
+            .take(16),
+    );
+}
+
 fn enriched_hit(
     stmt: &Stmt<'_>,
     root: &Root,
@@ -786,18 +816,46 @@ fn enriched_hit(
         oid: anchor.oid,
         end_line: anchor.end_line.into(),
         end_column: anchor.end_column.into(),
+        speech_coverage: anchor.speech_coverage,
         ..ipc::Location::default()
     });
     hit
 }
 
-fn dependency(hit: &mut Hit, root: &Root, dir: &File, relative: &Path) {
+fn dependency<'a>(
+    hit: &mut Hit,
+    root: &Root,
+    dir: &File,
+    relative: &Path,
+    candidates: impl Iterator<Item = &'a Root>,
+) {
     use std::os::unix::ffi::OsStrExt;
     if let Some(location) = hit.locations.first_mut().filter(|l| l.kind == "import") {
-        let (state, path) = crate::code::dependency(dir, relative, &location.symbol);
+        let (mut state, candidate) = crate::code::dependency(dir, relative, &location.symbol);
+        let mut path = candidate.map(|p| root.path.join(p));
+        if path.is_none() && relative.extension().is_some_and(|s| s == "go") {
+            let mut external = candidates
+                .filter(|r| {
+                    r.id != root.id && r.workspace == root.workspace && r.coverage != "revoked"
+                })
+                .filter_map(|other| {
+                    let directory = other.open().ok()?;
+                    let module =
+                        crate::code::go_manifest(&directory, Path::new(""), &location.symbol)?;
+                    Some(other.path.join(module))
+                });
+            if let Some(target) = external.next() {
+                if external.next().is_some() {
+                    state = "ambiguous";
+                } else {
+                    state = "resolved";
+                    path = Some(target);
+                }
+            }
+        }
         location.dependency_state = state.into();
         location.dependency_path = path
-            .map(|p| root.path.join(p).as_os_str().as_bytes().to_vec())
+            .map(|p| p.as_os_str().as_bytes().to_vec())
             .unwrap_or_default();
     }
 }
@@ -920,7 +978,16 @@ pub fn get_hit(storage: &Storage, request: &Request) -> Result<Response> {
         }
         hit
     };
-    dependency(&mut hit, root, &dir, relative);
+    media_coverage(&mut hit, &stmt);
+    dependency(
+        &mut hit,
+        root,
+        &dir,
+        relative,
+        roots
+            .iter()
+            .filter(|other| request.root.is_empty() || other.id == request.root),
+    );
     if request.op == ipc::RESOLVE || request.shell_only {
         hit.snippet.clear();
         hit.match_start = 0;
@@ -1492,7 +1559,16 @@ fn vector_hit(
         "text_similarity"
     }
     .into();
-    dependency(&mut hit, root, &directory, relative);
+    dependency(
+        &mut hit,
+        root,
+        &directory,
+        relative,
+        roots
+            .iter()
+            .copied()
+            .filter(|other| req.root.is_empty() || other.id == req.root),
+    );
     if req.op == ipc::RESOLVE {
         hit.snippet.clear();
         hit.match_start = 0;

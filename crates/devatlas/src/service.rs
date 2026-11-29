@@ -338,7 +338,9 @@ fn dispatch(
         | ipc::ENRICHMENT
         | ipc::ROOT_SHELL
         | ipc::ROOT_GIT
-        | ipc::GIT_HISTORY => {
+        | ipc::GIT_HISTORY
+        | ipc::LSP_IMPORT
+        | ipc::MEDIA_RANGE => {
             let (reply, received) = mpsc::sync_channel(1);
             match controls.try_send(Control {
                 request: request.clone(),
@@ -508,6 +510,8 @@ impl Engine {
                     self.vectors.cancel();
                 }
             }
+            ipc::LSP_IMPORT => crate::lsp::import(&self.storage, &self.db, request)?,
+            ipc::MEDIA_RANGE => crate::media_ranges::queue(&self.storage, &self.db, request)?,
             ipc::ROOT_GIT => {
                 let root = roots
                     .iter()

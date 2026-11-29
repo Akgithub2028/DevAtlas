@@ -28,6 +28,8 @@ pub const ENRICHMENT: u64 = 12;
 pub const ROOT_SHELL: u64 = 13;
 pub const ROOT_GIT: u64 = 14;
 pub const GIT_HISTORY: u64 = 15;
+pub const LSP_IMPORT: u64 = 16;
+pub const MEDIA_RANGE: u64 = 17;
 
 pub const LEXICAL: u64 = 0;
 pub const LITERAL: u64 = 1;
@@ -208,7 +210,7 @@ macro_rules! message {
 message!(Request,
     1 => major: int, 2 => minor: int, 3 => id: int, 4 => op: int, 5 => workspace: text,
     6 => query: text, 7 => path: bytes, 8 => root: text, 9 => hit: text, 10 => limit: int,
-    11 => cursor: text, 12 => mode: int, 13 => fold: flag, 14 => poll: flag, 15 => deadline_ms: int, 16 => notebook_outputs: flag, 17 => shell_only: flag,
+    11 => cursor: text, 12 => mode: int, 13 => fold: flag, 14 => poll: flag, 15 => deadline_ms: int, 16 => notebook_outputs: flag, 17 => shell_only: flag, 18 => payload: bytes, 19 => start_ms: int, 20 => end_ms: int,
 );
 message!(Hit,
     1 => id: text, 2 => root: text, 3 => workspace: text, 4 => path: bytes, 5 => kind: text,
@@ -222,7 +224,7 @@ message!(Location,
     9 => x: int, 10 => y: int, 11 => width: int, 12 => height: int,
     13 => confidence: int, 14 => symbol: text, 15 => oid: text,
     16 => end_line: int, 17 => end_column: int,
-    18 => dependency_state: text, 19 => dependency_path: bytes,
+    18 => dependency_state: text, 19 => dependency_path: bytes, 20 => speech_coverage: text,
 );
 message!(RootInfo,
     1 => id: text, 2 => workspace: text, 3 => path: bytes, 4 => coverage: text,
@@ -249,6 +251,7 @@ impl Request {
             || self.hit.len() > 128
             || self.limit > 100
             || self.mode > IMAGE_EXAMPLE
+            || self.payload.len() > crate::lsp::LIMIT
             || self.deadline_ms > 30_000
         {
             return Err(invalid());
