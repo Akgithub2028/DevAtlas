@@ -8,6 +8,7 @@ mod restore;
 mod runs;
 mod storage;
 mod store;
+mod terminal;
 mod timeline;
 mod tools;
 mod vault;

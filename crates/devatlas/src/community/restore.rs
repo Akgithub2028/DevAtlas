@@ -22,6 +22,8 @@ struct Plan {
     conflict: Option<String>,
     #[serde(default)]
     editor: bool,
+    #[serde(default)]
+    terminal: bool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -38,6 +40,8 @@ struct Journal {
     updated_utc_ms: i64,
     #[serde(default)]
     editor: Option<State>,
+    #[serde(default)]
+    terminal: Option<State>,
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -63,6 +67,7 @@ fn preview(
     id: &str,
     fresh: Option<&str>,
     editor: bool,
+    terminal: bool,
 ) -> io::Result<()> {
     let snapshot = Snapshot::load(locations, db, id)?;
     let root = store::root(locations, &snapshot.root)?;
@@ -77,6 +82,13 @@ fn preview(
                 .editor
                 .as_ref()
                 .ok_or_else(|| store::error("snapshot has no editor layout"))?
+                .preflight(&root, &checkout)?;
+        }
+        if terminal {
+            snapshot
+                .terminal
+                .as_ref()
+                .ok_or_else(|| store::error("snapshot has no tmux layout"))?
                 .preflight(&root, &checkout)?;
         }
         Ok(checkout)
@@ -95,6 +107,7 @@ fn preview(
         checkout,
         conflict,
         editor,
+        terminal,
     };
     let restore = Restore {
         hash: digest(&plan)?,
@@ -104,6 +117,7 @@ fn preview(
             created_identity: None,
             updated_utc_ms: store::timestamp(),
             editor: editor.then_some(State::Planned),
+            terminal: terminal.then_some(State::Planned),
         },
     };
     store::insert(db, KIND, &root.id, &restore.plan.id, &restore)?;
@@ -207,6 +221,21 @@ fn apply(locations: &Locations, db: &Db, id: &str, approval: &str) -> io::Result
         });
         store::replace(db, KIND, id, &restore)?;
     }
+    if restore.plan.terminal {
+        restore.journal.terminal = Some(State::Started);
+        store::replace(db, KIND, id, &restore)?;
+        let layout = snapshot
+            .terminal
+            .as_ref()
+            .ok_or_else(|| store::error("tmux layout is unavailable"))?;
+        restore.journal.terminal =
+            Some(if layout.rebuild(locations, &root, &checkout, id).is_ok() {
+                State::Success
+            } else {
+                State::NeedsReview
+            });
+        store::replace(db, KIND, id, &restore)?;
+    }
     store::print(&restore)
 }
 
@@ -296,10 +325,16 @@ pub(super) fn command(locations: &Locations, args: Vec<OsString>) -> io::Result<
         .collect::<io::Result<Vec<_>>>()?;
     let db = store::open(locations)?;
     match values.as_slice() {
-        ["plan", id] => preview(locations, &db, id, None, false),
-        ["plan", id, "--editor"] => preview(locations, &db, id, None, true),
-        ["plan", id, "--fresh", path] => preview(locations, &db, id, Some(path), false),
-        ["plan", id, "--fresh", path, "--editor"] => preview(locations, &db, id, Some(path), true),
+        ["plan", id, options @ ..] => {
+            let (fresh, options) = match options {
+                ["--fresh", path, remaining @ ..] => (Some(*path), remaining),
+                _ => (None, options),
+            };
+            if options.len() > 2 || !options.iter().all(|option| matches!(*option, "--editor" | "--tmux")) {
+                return Err(store::error("invalid restore plan options"));
+            }
+            preview(locations, &db, id, fresh, options.contains(&"--editor"), options.contains(&"--tmux"))
+        }
         ["apply", id, "--approve", hash] => apply(locations, &db, id, hash),
         ["rollback", id, "--approve", hash] => rollback(locations, &db, id, hash),
         ["inspect", id] => {
