@@ -44,12 +44,15 @@ devatlas data delete --yes
 devatlas run --root ID [--cwd DIR] [--input FILE] [--output FILE] [--artifacts on|notebook] [--capture terminal] -- PROGRAM [ARGS]
 devatlas runs ROOT_ID
 devatlas artifact register input|output PATH [NOTEBOOK DIGEST CELL EXECUTION_ID]
-devatlas lineage ROOT_ID PATH
+devatlas lineage [export] ROOT_ID PATH | import ROOT_ID | path ABSOLUTE_PATH
 devatlas timeline ROOT_ID [--before CURSOR]
 devatlas capture pause|resume|stop RUN_ID | import-screenshot ROOT_ID IMAGE
-devatlas vault unlock|lock|status|search ROOT_ID QUERY|purge ROOT_ID --yes
+devatlas vault unlock|lock|status|search ROOT_ID QUERY|hit ROOT_ID ID|purge ROOT_ID --yes
 devatlas workspace capture|list|inspect|export|import|rename|duplicate ...
-devatlas restore plan SNAPSHOT [--fresh DIR] | inspect PLAN | apply|rollback PLAN --approve HASH
+devatlas workspace attach-editor|attach-tmux|attach-compose ...
+devatlas restore plan SNAPSHOT [--fresh DIR] [--editor] [--tmux] [--compose]
+devatlas restore inspect|services-ready PLAN
+devatlas restore apply|rollback PLAN --approve HASH [--approve-services]
 devatlas mcp serve --grant ID | grant create ROOT MINUTES EXCERPT_BYTES [--lineage] | grant list ROOT | grant revoke ID
 devatlas storage review ROOT | plan ROOT KEEP MOVE... | inspect PLAN | apply|restore PLAN --approve HASH
 

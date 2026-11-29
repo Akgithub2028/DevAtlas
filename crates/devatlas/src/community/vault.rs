@@ -269,7 +269,7 @@ fn hit(locations: &Locations, root: &str, id_value: &str) -> io::Result<()> {
 }
 
 fn unhex(line: &str) -> io::Result<Vec<u8>> {
-    if line.len() % 2 != 0 || !line.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if !line.len().is_multiple_of(2) || !line.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(store::error("invalid vault response"));
     }
     (0..line.len())

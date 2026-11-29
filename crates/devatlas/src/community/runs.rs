@@ -180,7 +180,7 @@ impl Options {
             artifacts: None,
             capture: false,
         };
-        for args in args[..separator].chunks_exact(2) {
+        for args in args[..separator].as_chunks::<2>().0 {
             let value = args[1]
                 .to_str()
                 .ok_or_else(|| store::error("run scope must be UTF-8"))?;

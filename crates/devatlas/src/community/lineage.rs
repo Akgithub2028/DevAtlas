@@ -231,8 +231,8 @@ pub(super) fn read(locations: &Locations, root: &str, path: &str) -> io::Result<
     .into();
     graph.competing_candidates = producers
         .union(&candidates)
-        .cloned()
         .take(EDGE_LIMIT)
+        .cloned()
         .collect();
     Ok(graph)
 }
