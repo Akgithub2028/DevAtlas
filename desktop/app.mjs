@@ -813,6 +813,7 @@ async function showSettings() {
     let signedIn = false;
     const updateSession = async () => {
         const state = await request(['account', 'status']);
+        account.set_visible(state.configured);
         signedIn = state.signed_in;
         session.set_subtitle(state.configured ? (signedIn ? 'Signed in' : 'Signed out') :
             'Configure the account provider with devatlas account configure.');
@@ -831,6 +832,7 @@ async function showSettings() {
     });
     session.add_suffix(sessionAction);
     account.add(session);
+    account.set_visible(false);
     page.add(account);
     updateSession().catch(error => session.set_subtitle(error.message));
     const hosts = new Adw.PreferencesGroup({title: 'Enrolled SSH hosts'});

@@ -11,7 +11,9 @@
     <p>Filename, literal and lexical search work offline. Optional CPU packs extend search to similar text and images and transcribe speech locally.</p>
   </description>
   <provides><binary>devatlas</binary></provides>
+  <url type="homepage">https://github.com/Akgithub2028/DevAtlas</url>
   <releases>
+    <release version="0.4.0" date="2026-11-30"/>
     <release version="0.3.0" date="2026-11-29"/>
     <release version="0.2.0" date="2026-11-29"/>
   </releases>
