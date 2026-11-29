@@ -7,6 +7,7 @@ mod store;
 mod timeline;
 mod tools;
 mod vault;
+mod workspace;
 pub(crate) use timeline::SCHEMA as TIMELINE_SCHEMA;
 
 use crate::ipc::Locations;
@@ -22,6 +23,7 @@ pub fn command(verb: &str, args: Vec<OsString>) -> io::Result<Option<i32>> {
         "timeline" => timeline::command(&locations, args).map(|()| None),
         "capture" => capture::command(&locations, args).map(|()| None),
         "vault" => vault::command(&locations, args).map(|()| None),
+        "workspace" => workspace::command(&locations, args).map(|()| None),
         _ => Err(io::ErrorKind::InvalidInput.into()),
     }
 }

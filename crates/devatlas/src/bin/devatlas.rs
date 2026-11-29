@@ -48,6 +48,7 @@ devatlas lineage ROOT_ID PATH
 devatlas timeline ROOT_ID [--before CURSOR]
 devatlas capture pause|resume|stop RUN_ID | import-screenshot ROOT_ID IMAGE
 devatlas vault unlock|lock|status|search ROOT_ID QUERY|purge ROOT_ID --yes
+devatlas workspace capture|list|inspect|export|import|rename|duplicate ...
 
 Use devatlasd --foreground when running without systemd.";
 
@@ -81,7 +82,8 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
     if let Some(
-        command @ ("run" | "runs" | "artifact" | "lineage" | "timeline" | "vault" | "capture"),
+        command @ ("run" | "runs" | "artifact" | "lineage" | "timeline" | "vault" | "capture"
+        | "workspace"),
     ) = verb.to_str()
     {
         if let Some(status) =
