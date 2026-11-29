@@ -549,3 +549,53 @@ fn read_partition(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quantized_graph_keeps_the_flat_cosine_top_result_after_reopen() {
+        let options = usearch::IndexOptions {
+            dimensions: 160,
+            metric: usearch::MetricKind::Cos,
+            quantization: usearch::ScalarKind::F16,
+            connectivity: 16,
+            expansion_add: 64,
+            expansion_search: 100,
+            ..Default::default()
+        };
+        let index = usearch::Index::new(&options).unwrap();
+        index.reserve(160).unwrap();
+        let reference: Vec<_> = (0..160)
+            .map(|index| {
+                let mut vector = vec![0.0f32; 160];
+                vector[index] = 1.0;
+                vector
+            })
+            .collect();
+        for (id, vector) in reference.iter().enumerate() {
+            index.add(id as u64, vector).unwrap();
+        }
+        let query = &reference[73];
+        let flat = reference
+            .iter()
+            .enumerate()
+            .max_by(|(_, a), (_, b)| {
+                let dot =
+                    |vector: &[f32]| vector.iter().zip(query).map(|(x, y)| x * y).sum::<f32>();
+                dot(a).total_cmp(&dot(b))
+            })
+            .unwrap()
+            .0;
+        let path =
+            std::env::temp_dir().join(format!("atlas-usearch-{}", catalog::random_id().unwrap()));
+        let file = path.to_str().unwrap();
+        index.save(file).unwrap();
+        let reopened = usearch::Index::new(&options).unwrap();
+        reopened.view(file).unwrap();
+        let result = reopened.search(query, 8).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(result.keys[0], flat as u64);
+    }
+}

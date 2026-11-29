@@ -187,6 +187,8 @@ pub fn install(data: &Path, name: &str, source: &Path) -> io::Result<()> {
         }
         target.sync_all()?;
     }
+    crate::inference::verify_staged(data, name, &staging.0)
+        .map_err(|_| invalid("CPU model failed the staged runtime check"))?;
     let verified: Vec<_> = {
         let directory = linux::open_root(&staging.0)?;
         pack.files

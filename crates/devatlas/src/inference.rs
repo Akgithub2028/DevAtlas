@@ -100,6 +100,48 @@ fn run(
 ) -> Result<Output, Error> {
     let runtime = runtime(data).ok_or(Error::Unavailable)?;
     let pack = packs::path(data, space.pack()).ok_or(Error::Unavailable)?;
+    run_at(
+        (&runtime, &pack),
+        space,
+        role,
+        payload,
+        count,
+        timeout,
+        cancelled,
+    )
+}
+
+pub(crate) fn verify_staged(data: &Path, name: &str, pack: &Path) -> Result<(), Error> {
+    let Some(runtime) = runtime(data) else {
+        return Ok(());
+    };
+    let (space, role) = match name {
+        "minilm" => (Space::Text, "minilm"),
+        "clip" => (Space::Clip, "clip-text"),
+        _ => return Ok(()),
+    };
+    run_at(
+        (&runtime, pack),
+        space,
+        role,
+        br#"["DevAtlas CPU encoder"]"#,
+        1,
+        Duration::from_secs(8),
+        || false,
+    )?;
+    Ok(())
+}
+
+fn run_at(
+    paths: (&Path, &Path),
+    space: Space,
+    role: &str,
+    payload: &[u8],
+    count: usize,
+    timeout: Duration,
+    cancelled: impl Fn() -> bool,
+) -> Result<Output, Error> {
+    let (runtime, pack) = paths;
     let input = worker::buffer(payload).map_err(|_| Error::Decode)?;
     let args = [
         OsStr::new("-I"),
@@ -117,7 +159,7 @@ fn run(
         384 * 1024,
         timeout,
         cancelled,
-        [Some(&runtime), Some(&pack)],
+        [Some(runtime), Some(pack)],
     )?;
     checked(&output, space, count)
 }
