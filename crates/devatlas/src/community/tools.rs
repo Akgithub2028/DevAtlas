@@ -1,6 +1,6 @@
 use super::store;
 use std::{
-    io::{self, Read},
+    io::{self, Read, Write},
     os::{fd::AsRawFd, unix::process::CommandExt},
     process::{Command, ExitStatus, Stdio},
     time::{Duration, Instant},
@@ -12,12 +12,29 @@ pub(super) struct Output {
 }
 
 pub(super) fn bounded(command: &mut Command, seconds: u64, limit: usize) -> io::Result<Output> {
+    exchange(command, seconds, limit, None)
+}
+
+pub(super) fn exchange(
+    command: &mut Command,
+    seconds: u64,
+    limit: usize,
+    input: Option<Vec<u8>>,
+) -> io::Result<Output> {
     let mut child = command
         .process_group(0)
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()?;
+    let writer = input.map(|input| {
+        let mut stdin = child.stdin.take().unwrap();
+        std::thread::spawn(move || stdin.write_all(&input))
+    });
     let mut stdout = child.stdout.take().unwrap();
     let deadline = Instant::now() + Duration::from_secs(seconds);
     let result = (|| {
@@ -51,6 +68,14 @@ pub(super) fn bounded(command: &mut Command, seconds: u64, limit: usize) -> io::
     if result.is_err() {
         unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
         let _ = child.wait();
+    }
+    if let Some(writer) = writer {
+        let written = writer
+            .join()
+            .map_err(|_| store::error("adapter input was interrupted"))?;
+        if result.as_ref().is_ok_and(|output| output.status.success()) {
+            written?;
+        }
     }
     result
 }

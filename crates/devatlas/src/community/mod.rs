@@ -1,10 +1,12 @@
 mod artifacts;
+mod capture;
 mod lineage;
 mod repository;
 mod runs;
 mod store;
 mod timeline;
 mod tools;
+mod vault;
 pub(crate) use timeline::SCHEMA as TIMELINE_SCHEMA;
 
 use crate::ipc::Locations;
@@ -18,6 +20,8 @@ pub fn command(verb: &str, args: Vec<OsString>) -> io::Result<Option<i32>> {
         "artifact" => artifacts::register(&locations, args).map(|()| None),
         "lineage" => lineage::command(&locations, args).map(|()| None),
         "timeline" => timeline::command(&locations, args).map(|()| None),
+        "capture" => capture::command(&locations, args).map(|()| None),
+        "vault" => vault::command(&locations, args).map(|()| None),
         _ => Err(io::ErrorKind::InvalidInput.into()),
     }
 }

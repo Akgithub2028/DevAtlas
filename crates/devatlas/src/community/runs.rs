@@ -1,4 +1,4 @@
-use super::{artifacts, repository, store, tools};
+use super::{artifacts, capture, repository, store, tools};
 use crate::{catalog, ipc::Locations, linux};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -160,6 +160,7 @@ struct Options {
     outputs: Vec<String>,
     argv: Vec<OsString>,
     artifacts: Option<bool>,
+    capture: bool,
 }
 
 impl Options {
@@ -177,6 +178,7 @@ impl Options {
             outputs: Vec::new(),
             argv: args[separator + 1..].to_vec(),
             artifacts: None,
+            capture: false,
         };
         for args in args[..separator].chunks_exact(2) {
             let value = args[1]
@@ -187,6 +189,7 @@ impl Options {
                 Some("--cwd") => options.cwd = value.into(),
                 Some("--input") => options.inputs.push(value.into()),
                 Some("--output") => options.outputs.push(value.into()),
+                Some("--capture") if value == "terminal" => options.capture = true,
                 Some("--artifacts") => {
                     options.artifacts = Some(match value {
                         "on" => false,
@@ -303,6 +306,10 @@ pub(super) fn execute(locations: &Locations, args: Vec<OsString>) -> io::Result<
         inputs: observe(&dir, options.inputs, true)?,
         outputs: observe(&dir, options.outputs, false)?,
     };
+    let mut recorder = options
+        .capture
+        .then(|| capture::Recorder::start(locations, &run.id))
+        .transpose()?;
     let signals = Signals::install()?;
     let token = options
         .artifacts
@@ -311,7 +318,7 @@ pub(super) fn execute(locations: &Locations, args: Vec<OsString>) -> io::Result<
     store::insert(&db, "run", &run.root, &run.id, &run)?;
     eprintln!("devatlas run {}", run.id);
     let started = Instant::now();
-    let result = execute_child(&cwd, &options.argv, token.as_deref());
+    let result = execute_child(&cwd, &options.argv, token.as_deref(), recorder.as_mut());
     if token.is_some() && artifacts::close(&db, &run.id).is_err() {
         eprintln!("devatlas: could not close the run registration token");
     }
@@ -330,6 +337,11 @@ pub(super) fn execute(locations: &Locations, args: Vec<OsString>) -> io::Result<
         }
     }
     let saved = store::replace(&db, "run", &run.id, &run);
+    if let Some(recorder) = recorder {
+        if recorder.finish(&run).is_err() {
+            eprintln!("devatlas: private capture could not be saved");
+        }
+    }
     if saved.is_ok() {
         let _ = fs::remove_file(&lock_path);
     }
@@ -354,6 +366,7 @@ fn execute_child(
     cwd: &File,
     argv: &[OsString],
     token: Option<&str>,
+    mut recorder: Option<&mut capture::Recorder>,
 ) -> io::Result<std::process::ExitStatus> {
     use std::sync::atomic::Ordering::Relaxed;
     let mut command = Command::new(&argv[0]);
@@ -361,10 +374,16 @@ fn execute_child(
     if let Some(token) = token {
         command.env("DEVATLAS_RUN_TOKEN", token);
     }
+    if let Some(recorder) = &recorder {
+        recorder.configure(&mut command);
+    }
     let mut child = command
         .args(&argv[1..])
         .current_dir(format!("/proc/self/fd/{}", cwd.as_raw_fd()))
         .spawn()?;
+    if let Some(recorder) = recorder.take() {
+        recorder.attach(&mut child);
+    }
     let pid = child.id() as i32;
     CHILD.store(pid, Relaxed);
     let signal = PENDING.swap(0, Relaxed);
