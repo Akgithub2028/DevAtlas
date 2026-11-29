@@ -1,4 +1,4 @@
-use super::{editor, repository, runs, store, terminal};
+use super::{compose, editor, repository, runs, store, terminal};
 use crate::{catalog, ipc::Locations, sqlite::Db};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -26,6 +26,8 @@ pub(super) struct Snapshot {
     pub editor: Option<editor::Layout>,
     #[serde(default)]
     pub terminal: Option<terminal::Layout>,
+    #[serde(default)]
+    pub compose: Option<compose::Snapshot>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -91,6 +93,9 @@ impl Snapshot {
         if let Some(terminal) = &self.terminal {
             terminal.validate(dir)?;
         }
+        if let Some(compose) = &self.compose {
+            compose.validate(dir)?;
+        }
         Ok(())
     }
 
@@ -136,6 +141,7 @@ fn capture(locations: &Locations, db: &Db, root: &str, label: &str, cwd: &str) -
         environment,
         editor: None,
         terminal: None,
+        compose: None,
     };
     snapshot.validate(&dir)?;
     snapshot.save(db)?;
@@ -175,6 +181,15 @@ pub(super) fn command(locations: &Locations, args: Vec<OsString>) -> io::Result<
             let root = store::root(locations, &snapshot.root)?;
             let revision = snapshot.repository.ok_or_else(|| store::error("snapshot has no Git evidence"))?;
             store::print(&repository::preflight(&root, &revision, fresh.first().copied())?)
+        }
+        ["attach-compose", id, file, project, services @ ..] => {
+            let mut snapshot = Snapshot::load(locations, &db, id)?;
+            snapshot.compose = Some(compose::Snapshot::capture(
+                &store::root(locations, &snapshot.root)?, file, project, services)?);
+            snapshot.id = catalog::random_id()?;
+            snapshot.created_utc_ms = store::timestamp();
+            snapshot.save(&db)?;
+            store::print(&snapshot)
         }
         ["attach-tmux", id, session] => {
             let mut snapshot = Snapshot::load(locations, &db, id)?;

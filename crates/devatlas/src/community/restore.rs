@@ -24,6 +24,8 @@ struct Plan {
     editor: bool,
     #[serde(default)]
     terminal: bool,
+    #[serde(default)]
+    compose: Option<super::compose::Snapshot>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -42,6 +44,8 @@ struct Journal {
     editor: Option<State>,
     #[serde(default)]
     terminal: Option<State>,
+    #[serde(default)]
+    services: Option<State>,
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -68,6 +72,7 @@ fn preview(
     fresh: Option<&str>,
     editor: bool,
     terminal: bool,
+    compose: bool,
 ) -> io::Result<()> {
     let snapshot = Snapshot::load(locations, db, id)?;
     let root = store::root(locations, &snapshot.root)?;
@@ -91,6 +96,13 @@ fn preview(
                 .ok_or_else(|| store::error("snapshot has no tmux layout"))?
                 .preflight(&root, &checkout)?;
         }
+        if compose {
+            snapshot
+                .compose
+                .as_ref()
+                .ok_or_else(|| store::error("snapshot has no Compose configuration"))?
+                .preflight(&root, &checkout)?;
+        }
         Ok(checkout)
     });
     let (checkout, conflict) = match preflight {
@@ -108,6 +120,11 @@ fn preview(
         conflict,
         editor,
         terminal,
+        compose: if compose {
+            snapshot.compose.clone()
+        } else {
+            None
+        },
     };
     let restore = Restore {
         hash: digest(&plan)?,
@@ -118,6 +135,7 @@ fn preview(
             updated_utc_ms: store::timestamp(),
             editor: editor.then_some(State::Planned),
             terminal: terminal.then_some(State::Planned),
+            services: compose.then_some(State::Planned),
         },
     };
     store::insert(db, KIND, &root.id, &restore.plan.id, &restore)?;
@@ -130,7 +148,13 @@ fn transition(db: &Db, restore: &mut Restore, state: State) -> io::Result<()> {
     store::replace(db, KIND, &restore.plan.id, restore)
 }
 
-fn apply(locations: &Locations, db: &Db, id: &str, approval: &str) -> io::Result<()> {
+fn apply(
+    locations: &Locations,
+    db: &Db,
+    id: &str,
+    approval: &str,
+    services: bool,
+) -> io::Result<()> {
     let _lease = store::lock(&locations.state.join("restore.lock"))?;
     let mut restore: Restore = store::get(db, KIND, id)?;
     if restore.hash != approval
@@ -140,6 +164,11 @@ fn apply(locations: &Locations, db: &Db, id: &str, approval: &str) -> io::Result
     {
         return Err(store::error(
             "approval must match the reviewed restore plan",
+        ));
+    }
+    if restore.plan.compose.is_some() != services {
+        return Err(store::error(
+            "approval must separately acknowledge the reviewed service starts",
         ));
     }
     let snapshot = Snapshot::load(locations, db, &restore.plan.snapshot)?;
@@ -236,6 +265,16 @@ fn apply(locations: &Locations, db: &Db, id: &str, approval: &str) -> io::Result
             });
         store::replace(db, KIND, id, &restore)?;
     }
+    if let Some(compose) = &restore.plan.compose {
+        restore.journal.services = Some(State::Started);
+        store::replace(db, KIND, id, &restore)?;
+        restore.journal.services = Some(if compose.start(&root, &checkout).is_ok() {
+            State::Success
+        } else {
+            State::NeedsReview
+        });
+        store::replace(db, KIND, id, &restore)?;
+    }
     store::print(&restore)
 }
 
@@ -249,6 +288,15 @@ fn rollback(locations: &Locations, db: &Db, id: &str, approval: &str) -> io::Res
     }
     if restore.journal.state == State::RolledBack {
         return store::print(&restore);
+    }
+    if restore
+        .journal
+        .services
+        .is_some_and(|state| matches!(state, State::Started | State::Success | State::NeedsReview))
+    {
+        return Err(store::error(
+            "review the separately started services before rolling back the workspace",
+        ));
     }
     if restore.journal.state != State::Success {
         return Err(store::error("restore lacks a recorded successful apply"));
@@ -330,12 +378,23 @@ pub(super) fn command(locations: &Locations, args: Vec<OsString>) -> io::Result<
                 ["--fresh", path, remaining @ ..] => (Some(*path), remaining),
                 _ => (None, options),
             };
-            if options.len() > 2 || !options.iter().all(|option| matches!(*option, "--editor" | "--tmux")) {
+            if options.len() > 3 || !options.iter().all(|option| matches!(*option, "--editor" | "--tmux" | "--compose")) {
                 return Err(store::error("invalid restore plan options"));
             }
-            preview(locations, &db, id, fresh, options.contains(&"--editor"), options.contains(&"--tmux"))
+            preview(locations, &db, id, fresh, options.contains(&"--editor"), options.contains(&"--tmux"), options.contains(&"--compose"))
         }
-        ["apply", id, "--approve", hash] => apply(locations, &db, id, hash),
+        ["apply", id, "--approve", hash] => apply(locations, &db, id, hash, false),
+        ["apply", id, "--approve", hash, "--approve-services"] => apply(locations, &db, id, hash, true),
+        ["services-ready", id] => {
+            let restore: Restore = store::get(&db, KIND, id)?;
+            if restore.journal.services != Some(State::Success) {
+                return Err(store::error("the reviewed service start has not succeeded"));
+            }
+            let root = store::root(locations, &restore.plan.root)?;
+            let compose = restore.plan.compose.as_ref().ok_or_else(|| store::error("plan has no services"))?;
+            let checkout = restore.plan.checkout.as_ref().ok_or_else(|| store::error("plan has no checkout"))?;
+            store::print(&serde_json::json!({"ready":compose.ready(&root,checkout)?}))
+        }
         ["rollback", id, "--approve", hash] => rollback(locations, &db, id, hash),
         ["inspect", id] => {
             let restore: Restore = store::get(&db, KIND, id)?;
