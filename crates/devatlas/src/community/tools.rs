@@ -79,3 +79,17 @@ pub(super) fn exchange(
     }
     result
 }
+
+pub(super) fn program(path: &str) -> std::path::PathBuf {
+    let path = std::path::Path::new(path);
+    #[cfg(feature = "pipe-tests")]
+    if let Some(staging) = std::env::var_os("DEVATLAS_TEST_TOOL_DIR") {
+        if let Some(name) = path.file_name() {
+            let staged = std::path::PathBuf::from(staging).join(name);
+            if staged.is_absolute() && staged.is_file() {
+                return staged;
+            }
+        }
+    }
+    path.to_owned()
+}

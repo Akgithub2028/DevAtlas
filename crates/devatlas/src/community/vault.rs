@@ -5,6 +5,30 @@ use std::{ffi::OsString, fs, io, path::PathBuf, process::Command};
 
 const SQLCIPHER: &str = "/usr/bin/sqlcipher";
 const SECRET_TOOL: &str = "/usr/bin/secret-tool";
+
+fn secret_tool() -> PathBuf {
+    if let Ok(executable) = std::env::current_exe() {
+        if let Some(bin) = executable.parent() {
+            let adjacent = bin.join("secret-tool");
+            if adjacent.is_file() {
+                return adjacent;
+            }
+        }
+    }
+    tools::program(SECRET_TOOL)
+}
+
+fn sqlcipher() -> PathBuf {
+    if let Ok(executable) = std::env::current_exe() {
+        if let Some(prefix) = executable.parent().and_then(std::path::Path::parent) {
+            let bundled = prefix.join("lib/devatlas/sqlcipher");
+            if bundled.is_file() {
+                return bundled;
+            }
+        }
+    }
+    tools::program(SQLCIPHER)
+}
 const RETENTION_MS: i64 = 7 * 24 * 3600 * 1000;
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS captures(id TEXT PRIMARY KEY,root TEXT NOT NULL,kind TEXT NOT NULL,
@@ -40,7 +64,7 @@ fn id(locations: &Locations, create: bool) -> io::Result<String> {
 
 fn secret(id: &str, create: bool) -> io::Result<String> {
     let output = tools::bounded(
-        Command::new(SECRET_TOOL).args([
+        Command::new(secret_tool()).args([
             "lookup",
             "application",
             "io.github.devatlas.DevAtlas",
@@ -63,7 +87,7 @@ fn secret(id: &str, create: bool) -> io::Result<String> {
     }
     let value = format!("{}{}", catalog::random_id()?, catalog::random_id()?);
     let result = tools::exchange(
-        Command::new(SECRET_TOOL).args([
+        Command::new(secret_tool()).args([
             "store",
             "--label=DevAtlas capture vault",
             "application",
@@ -87,7 +111,7 @@ fn sql(locations: &Locations, key: &str, body: &str, maximum_output: usize) -> i
         ".bail on\n.timeout 3000\nPRAGMA key = \"x'{key}'\";\nPRAGMA cipher_memory_security=ON;\n        PRAGMA temp_store=MEMORY;\nPRAGMA secure_delete=ON;\n        PRAGMA max_page_count=8192;\nPRAGMA cipher_version;\n{body}\n"
     );
     let output = tools::exchange(
-        Command::new(SQLCIPHER)
+        Command::new(sqlcipher())
             .arg("-batch")
             .arg("-init")
             .arg("/dev/null")
@@ -210,6 +234,40 @@ fn search(locations: &Locations, root: &str, query: &str) -> io::Result<()> {
     store::print(&hits)
 }
 
+fn hit(locations: &Locations, root: &str, id_value: &str) -> io::Result<()> {
+    if !store::id(id_value) {
+        return Err(store::error("invalid capture ID"));
+    }
+    let dir = store::root(locations, root)?.open()?;
+    let _lease = store::lock(&locations.state.join("vault.lock"))?;
+    if !unlocked(locations) {
+        return Err(store::error("capture vault is locked"));
+    }
+    let key = secret(&id(locations, false)?, false)?;
+    let body = format!(
+        "{} SELECT hex(json_object('id',c.id,'kind',c.kind,'cwd',c.cwd,'source',c.source,
+           'utc_ms',c.utc_ms,'body',t.body)) || '|' || hex(c.payload)
+         FROM captures c JOIN capture_text t ON t.id=c.id WHERE c.root={} AND c.id={};",
+        purge_before(),
+        quote(root),
+        quote(id_value)
+    );
+    let output = sql(locations, &key, &body, 2 * IMAGE_LIMIT + 12 * TEXT_LIMIT)?;
+    let (metadata, image) = output
+        .split_once('|')
+        .ok_or_else(|| store::error("capture unavailable"))?;
+    let mut hit: serde_json::Value = serde_json::from_slice(&unhex(metadata)?)?;
+    if !hit["cwd"]
+        .as_str()
+        .is_some_and(|cwd| store::allowed(&dir, cwd, true).is_ok())
+        || image.len() > 2 * IMAGE_LIMIT
+    {
+        return Err(store::error("capture is outside the current project scope"));
+    }
+    hit["image_bytes_hex"] = serde_json::Value::String(image.into());
+    store::print(&hit)
+}
+
 fn unhex(line: &str) -> io::Result<Vec<u8>> {
     if line.len() % 2 != 0 || !line.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(store::error("invalid vault response"));
@@ -235,8 +293,8 @@ pub(super) fn command(locations: &Locations, args: Vec<OsString>) -> io::Result<
     match values.as_slice() {
         ["status"] => store::print(&serde_json::json!({
             "unlocked":unlocked(locations), "screen_capture":"explicit import",
-            "sqlcipher_installed":std::path::Path::new(SQLCIPHER).is_file(),
-            "secret_tool_installed":std::path::Path::new(SECRET_TOOL).is_file(),
+            "sqlcipher_installed":sqlcipher().is_file(),
+            "secret_tool_installed":secret_tool().is_file(),
         })),
         ["unlock"] => {
             let _lease = store::lock(&locations.state.join("vault.lock"))?;
@@ -260,6 +318,7 @@ pub(super) fn command(locations: &Locations, args: Vec<OsString>) -> io::Result<
             }
             store::print(&serde_json::json!({"unlocked":false}))
         }
+        ["hit", root, id] => hit(locations, root, id),
         ["search", root, query] => search(locations, root, query),
         ["purge", root, "--yes"] => {
             store::root(locations, root)?.open()?;
