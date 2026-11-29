@@ -5,6 +5,7 @@ mod mcp;
 mod repository;
 mod restore;
 mod runs;
+mod storage;
 mod store;
 mod timeline;
 mod tools;
@@ -28,6 +29,7 @@ pub fn command(verb: &str, args: Vec<OsString>) -> io::Result<Option<i32>> {
         "workspace" => workspace::command(&locations, args).map(|()| None),
         "restore" => restore::command(&locations, args).map(|()| None),
         "mcp" => mcp::command(&locations, args).map(|()| None),
+        "storage" => storage::command(&locations, args).map(|()| None),
         _ => Err(io::ErrorKind::InvalidInput.into()),
     }
 }
