@@ -362,6 +362,21 @@ async function showSettings() {
                 }
             });
         });
+        const shell = accessible(new Gtk.Switch({
+            active: root.shell_search, valign: Gtk.Align.CENTER,
+            tooltip_text: 'Show this folder in GNOME Overview',
+        }), 'Show this folder in GNOME Overview');
+        shell.connect('state-set', (_widget, enabled) => {
+            request(['roots', 'shell', root.id, enabled ? 'on' : 'off']).then(() => {
+                shell.set_state(enabled);
+                shell.set_active(enabled);
+            }).catch(error => {
+                shell.set_active(shell.get_state());
+                toast(error.message);
+            });
+            return true;
+        });
+        row.add_suffix(shell);
         row.add_suffix(remove);
         workspaces.add(row);
     }
@@ -505,6 +520,10 @@ application.connect('command-line', (app, command) => {
     if (args[0] === '--query' && args.length === 2) {
         query.set_text(args[1]);
         queueSearch();
+    } else if (args[0] === '--shell-hit' && args.length === 2) {
+        daemonReady.then(() => request(['resolve', '--shell-only', args[1]]))
+            .then(() => preview(args[1]))
+            .catch(error => toast(error.message));
     } else if (args[0] === '--hit' && args.length === 2) {
         preview(args[1]);
     } else if (args[0] === '--settings' && args.length === 1) {

@@ -1,0 +1,3 @@
+[D-BUS Service]
+Name=io.github.devatlas.DevAtlas.Host
+Exec=/usr/lib/devatlas/devatlas-session-service --host
