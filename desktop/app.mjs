@@ -31,6 +31,12 @@ function accessible(widget, name) {
     return widget;
 }
 
+function searchFilter(values, name, description) {
+    const filter = accessible(Gtk.DropDown.new(Gtk.StringList.new(values), null), name);
+    filter.update_property([Gtk.AccessibleProperty.DESCRIPTION], [description]);
+    return filter;
+}
+
 function label(text, options = {}) {
     return new Gtk.Label({label: text, xalign: 0, ...options});
 }
@@ -450,7 +456,7 @@ function activate() {
     });
     surface.append(query);
     const filters = new Gtk.Box({spacing: 8});
-    scope = accessible(Gtk.DropDown.new(Gtk.StringList.new(['All workspaces']), null), 'Workspace');
+    scope = searchFilter(['All workspaces'], 'Workspace', 'Limit results to an approved workspace');
     scope.set_hexpand(true);
     scope.connect('notify::selected', () => {
         const next = roots[scope.get_selected() - 1]?.id || '';
@@ -459,8 +465,8 @@ function activate() {
             queueSearch();
         }
     });
-    mode = accessible(Gtk.DropDown.new(Gtk.StringList.new(modes), null), 'Search mode');
-    kind = accessible(Gtk.DropDown.new(Gtk.StringList.new(kinds), null), 'File type');
+    mode = searchFilter(modes, 'Search mode', 'Choose how to match the search query');
+    kind = searchFilter(kinds, 'File type', 'Limit results to a file type');
     mode.connect('notify::selected', queueSearch);
     kind.connect('notify::selected', queueSearch);
     filters.append(scope);
