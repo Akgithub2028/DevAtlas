@@ -45,6 +45,11 @@ def main():
             assert context["repository"]["worktree"] == "."
             assert context["program_family"] == "sh" and context["argv_items"] == 4
             assert context["lockfiles"][0]["path"] == "Cargo.lock"
+            candidate = atlas.json("lineage", root, "output")
+            assert candidate["producer_state"] == "candidate", candidate
+            assert not any(edge["relation"] == "produced" for edge in candidate["edges"])
+            (project / "output").unlink()
+            assert atlas.json("lineage", root, "output")["producer_state"] == "unknown"
             assert record["outputs"][0]["before"] is None
             assert record["outputs"][0]["after"]["digest"] == record["inputs"][0]["before"]["digest"]
             assert record["inputs"][0]["after"]["digest"] != record["inputs"][0]["before"]["digest"]
@@ -91,6 +96,9 @@ def main():
             registrations = atlas.json("artifact", "list", root)
             assert {entry["cell"]["execution"] for entry in registrations} == {"1" * 32, "2" * 32}
             assert len({entry["run"] for entry in registrations}) == 2
+            graph = atlas.json("lineage", root, "output")
+            assert graph["producer_state"] == "observed", graph
+            assert len([edge for edge in graph["edges"] if edge["relation"] == "produced"]) == 2
             assert atlas.run("artifact", "register", "output", "output", check=False).returncode != 0
             assert atlas.run(*run, "--artifacts", "on", "--", atlas.bin_dir / "devatlas",
                              "artifact", "register", "output", "output", check=False).returncode != 0
