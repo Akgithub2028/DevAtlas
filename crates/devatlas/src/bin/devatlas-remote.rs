@@ -9,11 +9,12 @@ fn main() -> std::process::ExitCode {
             .collect::<Vec<_>>()
             .as_slice()
         {
-            ["serve", "--stdio"] => remote::serve_stdio(&locations),
+            ["serve", "--stdio"] => remote::serve_stdio(&locations, None),
+            ["serve", "--stdio", "--root", root] => remote::serve_stdio(&locations, Some(root)),
             ["share", root] => remote::set_share(&locations, root, true),
             ["unshare", root] => remote::set_share(&locations, root, false),
             _ => Err(std::io::Error::other(
-                "usage: devatlas-remote serve --stdio | share ROOT_ID | unshare ROOT_ID",
+                "usage: devatlas-remote serve --stdio [--root ROOT_ID] | share ROOT_ID | unshare ROOT_ID",
             )),
         }
     });

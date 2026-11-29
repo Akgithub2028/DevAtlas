@@ -63,8 +63,11 @@ class Handler(socketserver.BaseRequestHandler):
                 self.server.disconnected.set()
                 return
             channel.settimeout(10)
+            command = [self.server.atlas.bin_dir / "devatlas-remote", "serve", "--stdio"]
+            if self.server.forced_root:
+                command.extend(("--root", self.server.forced_root))
             with subprocess.Popen(
-                [self.server.atlas.bin_dir / "devatlas-remote", "serve", "--stdio"],
+                command,
                 env=self.server.atlas.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 bufsize=0,
             ) as agent:
@@ -106,6 +109,7 @@ def ssh_fixture(base, atlas):
         server.host_key = paramiko.RSAKey.generate(2048)
         server.public_key = public_key
         server.pause = False
+        server.forced_root = None
         server.accepted = threading.Event()
         server.disconnected = threading.Event()
         known_hosts = base / "known_hosts"

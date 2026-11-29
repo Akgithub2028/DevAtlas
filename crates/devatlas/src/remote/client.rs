@@ -732,3 +732,65 @@ pub fn command(args: Vec<OsString>) -> io::Result<()> {
     println!("{}", serde_json::to_string_pretty(&output)?);
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_out_of_scope_responses_before_merge() {
+        let enrolled = Enrollment {
+            alias: "fixture".into(),
+            root: "ab".repeat(16),
+            fingerprint: "fixture".into(),
+            generation: "cd".repeat(16),
+        };
+        let request = Request {
+            workspace: "shared".into(),
+            ..Request::default()
+        };
+        let hit = Hit {
+            id: "1.2.0-0".into(),
+            root: enrolled.root.clone(),
+            workspace: request.workspace.clone(),
+            path: b"src/main.rs".to_vec(),
+            ..Hit::default()
+        };
+        let reply = |hit| Response {
+            hits: vec![hit],
+            ..Response::default()
+        };
+        for path in [b"/etc/passwd".as_slice(), b"../outside", b"bad\0path"] {
+            assert!(enforce_scope(
+                &enrolled,
+                &request,
+                &mut reply(Hit {
+                    path: path.to_vec(),
+                    ..hit.clone()
+                })
+            )
+            .is_err());
+        }
+        assert!(enforce_scope(
+            &enrolled,
+            &request,
+            &mut reply(Hit {
+                root: "ef".repeat(16),
+                ..hit.clone()
+            })
+        )
+        .is_err());
+        assert!(enforce_scope(
+            &enrolled,
+            &request,
+            &mut reply(Hit {
+                workspace: "other".into(),
+                ..hit.clone()
+            })
+        )
+        .is_err());
+        let mut scoped = reply(hit);
+        enforce_scope(&enrolled, &request, &mut scoped).unwrap();
+        assert_eq!(hit_host(&scoped.hits[0].id), Some("fixture"));
+    }
+}

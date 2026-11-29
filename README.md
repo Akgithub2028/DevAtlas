@@ -146,7 +146,7 @@ devatlas remote status research-box
 
 `DEVATLAS_SSH_CONFIG` can point to a separate absolute OpenSSH configuration file. The client uses public-key authentication and its private pin while disabling forwarding, multiplexing, and SSH key updates. After independently verifying a rotated host key, revoke and enroll the host again. Use `devatlas remote revoke ALIAS` on the client or `devatlas-remote unshare ROOT_ID` on the host to remove access.
 
-For a dedicated key, the host operator can use a restricted `authorized_keys` entry such as `restrict,command="/usr/bin/devatlas-remote serve --stdio" ssh-ed25519 PUBLIC_KEY`. Arrange the daemon environment through the host account's service or a fixed local wrapper for the forced command.
+For a dedicated key, the host operator can bind that key to a single shared root using `restrict,command="/usr/bin/devatlas-remote serve --stdio --root ROOT_ID" ssh-ed25519 PUBLIC_KEY` in `authorized_keys`. Arrange the daemon environment through the host account's service or a fixed local wrapper for the forced command.
 
 In native GTK, enable **Search enrolled SSH hosts** from the all-workspaces view. Open a result for a fresh, bounded preview from its enrolled host. Settings displays each host key fingerprint and scope, with a connection check and revocation. In the CLI, use `devatlas search --remote --json -- QUERY`. Each source contributes up to `--limit` hits, with a cap of 20 per SSH host. Pass the returned cursor verbatim with the same query to continue. `devatlas hit RESULT_ID` fetches an excerpt and `devatlas resolve RESULT_ID` returns its scoped locator. Unavailable hosts and unsupported remote modes are reported per source.
 

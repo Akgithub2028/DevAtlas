@@ -104,7 +104,7 @@ fn response(request: &Request, error: &str, message: &str) -> Response {
     }
 }
 
-fn execute(locations: &Locations, request: &Request) -> Response {
+fn execute(locations: &Locations, request: &Request, forced_root: Option<&str>) -> Response {
     let invalid = || {
         response(
             request,
@@ -128,6 +128,9 @@ fn execute(locations: &Locations, request: &Request) -> Response {
     }
     if request.validate().is_err() || !request.path.is_empty() || !request.payload.is_empty() {
         return invalid();
+    }
+    if forced_root.is_some_and(|scope| request.root != scope) {
+        return denied();
     }
     let op = match request.op {
         ipc::STATUS => ipc::LIST_ROOTS,
@@ -329,7 +332,13 @@ impl<T: Write + AsRawFd> Write for TimedIo<T> {
     }
 }
 
-pub fn serve_stdio(locations: &Locations) -> io::Result<()> {
+pub fn serve_stdio(locations: &Locations, forced_root: Option<&str>) -> io::Result<()> {
+    if forced_root.is_some_and(|scope| !root_id(scope)) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid forced-command root",
+        ));
+    }
     let until = Instant::now() + Duration::from_secs(10);
     let input = fs::File::from(io::stdin().as_fd().try_clone_to_owned()?);
     let output = fs::File::from(io::stdout().as_fd().try_clone_to_owned()?);
@@ -337,10 +346,16 @@ pub fn serve_stdio(locations: &Locations) -> io::Result<()> {
         locations,
         &mut TimedIo::new(input, until)?,
         &mut TimedIo::new(output, until)?,
+        forced_root,
     )
 }
 
-fn serve(locations: &Locations, input: &mut impl Read, output: &mut impl Write) -> io::Result<()> {
+fn serve(
+    locations: &Locations,
+    input: &mut impl Read,
+    output: &mut impl Write,
+    forced_root: Option<&str>,
+) -> io::Result<()> {
     let hello: Request = ipc::read_message(input)?;
     let expected = Request {
         major: hello.major,
@@ -362,7 +377,7 @@ fn serve(locations: &Locations, input: &mut impl Read, output: &mut impl Write) 
     output.flush()?;
     if reply.error.is_empty() {
         let request = ipc::read_message(input)?;
-        reply = execute(locations, &request);
+        reply = execute(locations, &request, forced_root);
         ipc::write_message(output, &reply)?;
         output.flush()?;
     }
