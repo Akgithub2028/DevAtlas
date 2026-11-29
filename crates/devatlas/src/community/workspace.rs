@@ -1,9 +1,5 @@
 use super::{repository, runs, store};
-use crate::{
-    catalog,
-    ipc::Locations,
-    sqlite::{Db, Value::*},
-};
+use crate::{catalog, ipc::Locations, sqlite::Db};
 use serde::{Deserialize, Serialize};
 use std::{
     ffi::OsString,
@@ -162,6 +158,12 @@ pub(super) fn command(locations: &Locations, args: Vec<OsString>) -> io::Result<
     match values.as_slice() {
         ["capture", root, label] => capture(locations, &db, root, label, "."),
         ["capture", root, label, cwd] => capture(locations, &db, root, label, cwd),
+        ["preflight-git", id, fresh @ ..] if fresh.len() <= 1 => {
+            let snapshot = Snapshot::load(locations, &db, id)?;
+            let root = store::root(locations, &snapshot.root)?;
+            let revision = snapshot.repository.ok_or_else(|| store::error("snapshot has no Git evidence"))?;
+            store::print(&repository::preflight(&root, &revision, fresh.first().copied())?)
+        }
         ["inspect" | "export", id] => store::print(&Snapshot::load(locations, &db, id)?),
         ["list", root] => {
             let dir = store::root(locations, root)?.open()?;

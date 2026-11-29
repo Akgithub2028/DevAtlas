@@ -190,3 +190,72 @@ impl Repository {
 pub(super) fn valid_oid(oid: &str) -> bool {
     matches!(oid.len(), 40 | 64) && oid.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Checkout {
+    pub source: Revision,
+    pub desired_oid: String,
+    pub destination: String,
+    pub parent_dev: u64,
+    pub parent_ino: u64,
+    pub reuse: bool,
+}
+
+pub(super) fn preflight(
+    root: &Root,
+    saved: &Revision,
+    fresh: Option<&str>,
+) -> io::Result<Checkout> {
+    use std::os::unix::fs::MetadataExt;
+    let dir = root.open()?;
+    let repository = Repository::find(root, &saved.worktree)?;
+    let current = repository.revision()?;
+    if current.common_id != saved.common_id || current.worktree != saved.worktree {
+        return Err(store::error("saved repository identity no longer matches"));
+    }
+    if !valid_oid(&saved.oid) {
+        return Err(store::error("invalid saved Git object ID"));
+    }
+    let found = tools::bounded(
+        repository.command().args(["cat-file", "-t", &saved.oid]),
+        3,
+        128,
+    )?;
+    if !found.status.success() || found.bytes != b"commit\n" {
+        return Err(store::error("saved commit is unavailable locally"));
+    }
+    let (destination, parent, reuse) = if let Some(target) = fresh {
+        store::allowed(&dir, target, true)?;
+        if target == "." {
+            return Err(store::error(
+                "fresh worktree needs an unused path under the root",
+            ));
+        }
+        let parent = target.rsplit_once('/').map_or(".", |(parent, _)| parent);
+        let meta = store::file(&dir, parent, true)?.metadata()?;
+        match std::fs::symlink_metadata(root.path.join(target)) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            _ => return Err(store::error("fresh worktree destination is occupied")),
+        }
+        (target.to_owned(), meta, false)
+    } else {
+        if current.oid != saved.oid
+            || current.branch != saved.branch
+            || current.dirty != Some(false)
+        {
+            return Err(store::error(
+                "saved worktree is dirty, divergent, or on a different branch",
+            ));
+        }
+        let meta = store::file(&dir, &current.worktree, true)?.metadata()?;
+        (current.worktree.clone(), meta, true)
+    };
+    Ok(Checkout {
+        source: current,
+        desired_oid: saved.oid.clone(),
+        destination,
+        parent_dev: parent.dev(),
+        parent_ino: parent.ino(),
+        reuse,
+    })
+}
