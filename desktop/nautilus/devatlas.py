@@ -31,4 +31,7 @@ class DevAtlasMenu(GObject.GObject, Nautilus.MenuProvider):
             return []
         if info.is_directory():
             return [self._item("SearchFolder", "Search this workspace", "--workspace", path)]
-        return [self._item("Inspect", "Inspect in DevAtlas", "--inspect", path)]
+        return [
+            self._item("Inspect", "Inspect in DevAtlas", "--inspect", path),
+            self._item("Lineage", "What produced this?", "--lineage", path),
+        ]

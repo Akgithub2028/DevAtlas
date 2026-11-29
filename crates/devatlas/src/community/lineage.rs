@@ -207,6 +207,18 @@ pub(super) fn read(locations: &Locations, root: &str, path: &str) -> io::Result<
         });
     }
     verified.append(&mut graph.edges);
+    let imports = store::list::<History>(&db, "lineage_import", root, 30)?;
+    for imported in imports.into_iter().filter(|item| item.path == path) {
+        verified.extend(
+            imported
+                .edges
+                .into_iter()
+                .filter(|edge| edge_allowed(&dir, edge)),
+        );
+        if verified.len() > EDGE_LIMIT {
+            break;
+        }
+    }
     graph.partial |= verified.len() > EDGE_LIMIT;
     verified.truncate(EDGE_LIMIT);
     graph.edges = verified;
@@ -225,10 +237,83 @@ pub(super) fn read(locations: &Locations, root: &str, path: &str) -> io::Result<
     Ok(graph)
 }
 
+fn edge_allowed(dir: &std::fs::File, edge: &Edge) -> bool {
+    let valid_digest =
+        |digest: &str| digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit());
+    store::allowed(dir, &edge.path, false).is_ok()
+        && store::id(&edge.run)
+        && edge.digest.as_deref().is_none_or(valid_digest)
+        && edge.cell.as_ref().is_none_or(|cell| {
+            store::allowed(dir, &cell.path, false).is_ok()
+                && valid_digest(&cell.revision)
+                && store::id(&cell.execution)
+                && cell.id.len() <= 64
+                && cell
+                    .id
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        })
+}
+
+fn import(locations: &Locations, root: &str) -> io::Result<()> {
+    use std::io::Read;
+    let dir = store::root(locations, root)?.open()?;
+    let mut input = Vec::new();
+    io::stdin().take(256 * 1024 + 1).read_to_end(&mut input)?;
+    if input.len() > 256 * 1024 {
+        return Err(store::error("lineage import exceeds size limit"));
+    }
+    let mut graph: History = serde_json::from_slice(&input)?;
+    if graph.schema != 1
+        || graph.edges.len() > EDGE_LIMIT
+        || !graph.edges.iter().all(|edge| edge_allowed(&dir, edge))
+    {
+        return Err(store::error("unsupported or out-of-scope lineage evidence"));
+    }
+    store::allowed(&dir, &graph.path, false)?;
+    graph.root = root.into();
+    graph.current_digest = None;
+    graph.producer_state = "unknown".into();
+    graph.competing_candidates.clear();
+    for edge in &mut graph.edges {
+        edge.evidence = Evidence::Attributed;
+        edge.origin = "local_import".into();
+        edge.reason = "external evidence attributed to a local import".into();
+        edge.artifact_kind = artifact_kind(&edge.path);
+    }
+    let db = store::open(locations)?;
+    let id = crate::catalog::random_id()?;
+    store::insert(&db, "lineage_import", root, &id, &graph)?;
+    store::print(&id)
+}
+
 pub(super) fn command(locations: &Locations, args: Vec<OsString>) -> io::Result<()> {
-    let values: Vec<_> = args.iter().filter_map(|arg| arg.to_str()).collect();
+    let values: Vec<_> = args
+        .iter()
+        .map(|arg| {
+            arg.to_str()
+                .ok_or_else(|| store::error("lineage path must be UTF-8"))
+        })
+        .collect::<io::Result<_>>()?;
     match values.as_slice() {
-        [root, path] if values.len() == args.len() => store::print(&read(locations, root, path)?),
-        _ => Err(store::error("usage: devatlas lineage ROOT_ID PATH")),
+        ["import", root] => import(locations, root),
+        ["path", absolute] => {
+            let absolute = std::path::Path::new(absolute);
+            let db = store::catalog_db(locations)?;
+            let roots = crate::catalog::roots(&db)?;
+            let (root, path) = roots
+                .iter()
+                .filter_map(|root| {
+                    let relative = absolute.strip_prefix(&root.path).ok()?.to_str()?;
+                    store::relative(relative, false).then_some((root, relative))
+                })
+                .max_by_key(|(root, _)| root.path.components().count())
+                .ok_or_else(|| store::error("file is not in an enrolled root"))?;
+            store::print(&read(locations, &root.id, path)?)
+        }
+        [root, path] | ["export", root, path] => store::print(&read(locations, root, path)?),
+        _ => Err(store::error(
+            "usage: devatlas lineage [export] ROOT_ID PATH | path ABSOLUTE_PATH | import ROOT_ID",
+        )),
     }
 }

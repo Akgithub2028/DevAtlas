@@ -16,10 +16,10 @@ const NOTEBOOK_LIMIT: usize = 1024 * 1024;
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Cell {
-    path: String,
-    revision: String,
-    id: String,
-    execution: String,
+    pub path: String,
+    pub revision: String,
+    pub id: String,
+    pub execution: String,
 }
 
 #[derive(Clone, Deserialize, Serialize)]

@@ -215,6 +215,38 @@ async function preview(id) {
     }
 }
 
+async function showLineage(path) {
+    await daemonReady;
+    const graph = await request(['lineage', 'path', path]);
+    const dialog = new Adw.Dialog({title: 'Artifact history', content_width: 650, content_height: 480});
+    const content = new Gtk.Box({orientation: Gtk.Orientation.VERTICAL, spacing: 12,
+        margin_top: 18, margin_bottom: 18, margin_start: 18, margin_end: 18});
+    const add = (text, bold = false) => {
+        const row = label(text, {wrap: true, wrap_mode: Pango.WrapMode.WORD_CHAR, selectable: true});
+        if (bold)
+            row.add_css_class('heading');
+        content.append(row);
+    };
+    const states = {unknown: 'Producer unknown', candidate: 'Candidate producer',
+        observed: 'Observed producer', competing: 'Competing candidates'};
+    add(graph.path, true);
+    add(states[graph.producer_state] || states.unknown);
+    if (graph.partial)
+        add('Showing recent evidence within the history limit');
+    if (graph.edges.length === 0)
+        add('No recorded evidence for this file');
+    for (const edge of graph.edges) {
+        const time = new Date(edge.utc_ms).toLocaleString();
+        add(`${edge.evidence} · ${edge.relation.replaceAll('_', ' ')} · ${time}`, true);
+        add(`${edge.path} · run ${edge.run}\n${edge.reason}${edge.digest ? `\nBLAKE3 ${edge.digest}` : ''}`);
+    }
+    const toolbar = new Adw.ToolbarView();
+    toolbar.add_top_bar(new Adw.HeaderBar());
+    toolbar.set_content(new Gtk.ScrolledWindow({child: content, vexpand: true}));
+    dialog.set_child(toolbar);
+    dialog.present(window);
+}
+
 function showPreview(hit, png) {
     const dialog = new Adw.Dialog({ title: resultTitle(hit), content_width: 680, content_height: 470 });
     const bar = new Adw.HeaderBar();
@@ -249,6 +281,9 @@ function showPreview(hit, png) {
         open.add_css_class('suggested-action');
         open.connect('clicked', () => openOriginal(hit.id).catch(error => toast(error.message)));
         actions.append(open);
+        const history = new Gtk.Button({label: 'What produced this?'});
+        history.connect('clicked', () => showLineage(hit.path).catch(error => toast(error.message)));
+        actions.append(history);
         if (['video', 'audio'].includes(hit.kind)) {
             const play = new Gtk.Button({label: 'Play from match'});
             play.connect('clicked', async () => {
@@ -551,6 +586,8 @@ application.connect('command-line', (app, command) => {
         preview(args[1]);
     } else if (args[0] === '--settings' && args.length === 1) {
         showSettings().catch(error => toast(error.message));
+    } else if (args[0] === '--lineage' && args.length === 2) {
+        showLineage(args[1]).catch(error => toast(error.message));
     } else if (['--workspace', '--inspect'].includes(args[0]) && args.length === 2) {
         (async () => {
             await daemonReady;

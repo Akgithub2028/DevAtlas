@@ -6,6 +6,7 @@ install -D -m755 "$target_dir/release/devatlas" "$stage/usr/bin/devatlas"
 install -D -m755 "$target_dir/release/devatlasd" "$stage/usr/bin/devatlasd"
 install -D -m644 packaging/devatlas.service "$stage/usr/lib/systemd/user/devatlas.service"
 install -D -m644 proto/devatlas/v1/atlas.proto "$stage/usr/share/devatlas/atlas.proto"
+install -D -m644 adapters/devatlas_artifacts.py "$stage/usr/share/devatlas/adapters/devatlas_artifacts.py"
 install -D -m644 models/packs.json "$stage/usr/share/devatlas/model-packs.json"
 for file in desktop/devatlas-desktop desktop/devatlas-session-service; do
     install -D -m755 "$file" "$stage/usr/lib/devatlas/${file##*/}"
