@@ -46,6 +46,8 @@ const POLL: i64 = 30;
 struct Commit {
     oid: String,
     time: i64,
+    #[serde(default)]
+    author_time: Option<i64>,
     message: String,
     parents: Vec<String>,
     paths: Vec<String>,
@@ -365,7 +367,8 @@ fn persist(db: &Db, id: i64, history: Option<History>) -> sqlite::Result<()> {
         )?;
         db.run("DELETE FROM history WHERE repo=?1", &[Int(id)])?;
         if let Some(history) = history {
-            let mut insert = db.prepare("INSERT INTO history VALUES(?1,?2,?3,?4,?5,?6,?7)")?;
+            let mut insert =
+                db.prepare("INSERT INTO history VALUES(?1,?2,?3,?4,?5,?6,?7,nullif(?8,0))")?;
             for commit in history.commits {
                 insert.run(&[
                     Int(id),
@@ -375,6 +378,7 @@ fn persist(db: &Db, id: i64, history: Option<History>) -> sqlite::Result<()> {
                     Text(&commit.parents.join(" ")),
                     Text(&commit.paths.join("\n")),
                     Text(&commit.refs.join("\n")),
+                    Int(commit.author_time.unwrap_or_default()),
                 ])?;
             }
         }
@@ -447,6 +451,11 @@ pub fn worker_main(path: &Path, limit: usize) -> std::io::Result<()> {
         result.commits.push(Commit {
             oid: id.to_string(),
             time: commit.time().map_or(0, |t| t.seconds),
+            author_time: commit
+                .author()
+                .ok()
+                .and_then(|a| a.time().ok())
+                .map(|time| time.seconds),
             message,
             parents: parents.iter().map(ToString::to_string).collect(),
             paths,

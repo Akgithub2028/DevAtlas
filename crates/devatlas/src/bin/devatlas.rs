@@ -45,6 +45,7 @@ devatlas run --root ID [--cwd DIR] [--input FILE] [--output FILE] [--artifacts o
 devatlas runs ROOT_ID
 devatlas artifact register input|output PATH [NOTEBOOK DIGEST CELL EXECUTION_ID]
 devatlas lineage ROOT_ID PATH
+devatlas timeline ROOT_ID [--before CURSOR]
 
 Use devatlasd --foreground when running without systemd.";
 
@@ -77,7 +78,7 @@ fn run() -> Result<(), String> {
         println!("devatlas {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
-    if let Some(command @ ("run" | "runs" | "artifact" | "lineage")) = verb.to_str() {
+    if let Some(command @ ("run" | "runs" | "artifact" | "lineage" | "timeline")) = verb.to_str() {
         if let Some(status) =
             devatlas::community::command(command, args.collect()).map_err(|err| err.to_string())?
         {

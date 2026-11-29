@@ -3,7 +3,9 @@ mod lineage;
 mod repository;
 mod runs;
 mod store;
+mod timeline;
 mod tools;
+pub(crate) use timeline::SCHEMA as TIMELINE_SCHEMA;
 
 use crate::ipc::Locations;
 use std::{ffi::OsString, io};
@@ -15,6 +17,7 @@ pub fn command(verb: &str, args: Vec<OsString>) -> io::Result<Option<i32>> {
         "runs" => runs::list(&locations, args).map(|()| None),
         "artifact" => artifacts::register(&locations, args).map(|()| None),
         "lineage" => lineage::command(&locations, args).map(|()| None),
+        "timeline" => timeline::command(&locations, args).map(|()| None),
         _ => Err(io::ErrorKind::InvalidInput.into()),
     }
 }

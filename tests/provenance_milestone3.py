@@ -102,6 +102,9 @@ def main():
             assert atlas.run("artifact", "register", "output", "output", check=False).returncode != 0
             assert atlas.run(*run, "--artifacts", "on", "--", atlas.bin_dir / "devatlas",
                              "artifact", "register", "output", "output", check=False).returncode != 0
+            events = atlas.json("timeline", root)["events"]
+            assert any(event["kind"] == "run" and event["source"]["state"] == "interrupted"
+                       for event in events), events
             records = json.dumps(atlas.json("runs", root))
             assert "SYNTHETIC_PROVENANCE_SECRET" not in records
             assert "SYNTHETIC_ARGV_SECRET" not in records
