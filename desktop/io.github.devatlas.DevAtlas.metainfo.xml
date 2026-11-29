@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.devatlas.DevAtlas</id>
+  <name>DevAtlas</name>
+  <summary>Search approved local developer workspaces</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <developer id="io.github.devatlas"><name>DevAtlas contributors</name></developer>
+  <launchable type="desktop-id">io.github.devatlas.DevAtlas.desktop</launchable>
+  <description>
+    <p>Find source symbols, notebooks, PDF pages, screenshots, Git commits and specific moments in media. DevAtlas searches only folders approved by the desktop user.</p>
+    <p>Filename, literal and lexical search work offline. Optional CPU packs extend search to similar text and images and transcribe speech locally.</p>
+  </description>
+  <provides><binary>devatlas</binary></provides>
+  <releases>
+    <release version="0.2.0" date="2026-11-29"/>
+  </releases>
+  <content_rating type="oars-1.1"/>
+</component>

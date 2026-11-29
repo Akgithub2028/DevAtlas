@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=DevAtlas
+Comment=Search approved developer workspaces
+Exec=/usr/lib/devatlas/devatlas-desktop
+Icon=io.github.devatlas.DevAtlas
+Terminal=false
+Type=Application
+Categories=Development;
+Keywords=Search;Code;Workspace;
+StartupNotify=true
