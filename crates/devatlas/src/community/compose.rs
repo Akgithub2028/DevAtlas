@@ -97,7 +97,7 @@ fn local_image(reference: &str) -> io::Result<String> {
             "image",
             "inspect",
             "--format",
-            "{{.Id}} {{json .Config.Volumes}}",
+            "{{.Id}} {{json (index .Config \"Volumes\")}}",
             "--",
             reference,
         ]),
