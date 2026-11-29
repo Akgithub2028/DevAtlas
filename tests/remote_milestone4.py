@@ -2,7 +2,9 @@
 """Exercise the packaged protocol entry point with OpenSSH and a disposable SSH server."""
 
 import argparse
+import base64
 from contextlib import contextmanager
+import hashlib
 import os
 from pathlib import Path
 import secrets
@@ -167,6 +169,41 @@ def test_agent(base, remote):
     print("PASS OpenSSH negotiation, scoped root status, search and resolve, mutation denial and server revocation")
 
 
+def test_enrollment(base, remote):
+    base.mkdir()
+    source = base / "shared"
+    source.mkdir()
+    (source / "pin.txt").write_text("enrolled host fixture\n")
+    scope = remote.add(source)
+    remote.wait(scope)
+    agent(remote, "share", scope)
+    with ssh_fixture(base, remote) as (server, config, _):
+        key = server.host_key
+        pub = base / "host.pub"
+        pub.write_text(f"{key.get_name()} {key.get_base64()}\n")
+        fingerprint = "SHA256:" + base64.b64encode(hashlib.sha256(key.asbytes()).digest()).decode().rstrip("=")
+        local = Atlas(base / "local client", remote.bin_dir, False, DEVATLAS_SSH_CONFIG=str(config))
+        assert local.run("remote", "enroll", "atlas-fixture", scope, pub, "SHA256:wrong", check=False).returncode
+        assert local.json("remote", "list") == []
+        assert local.json("remote", "enroll", "atlas-fixture", scope, pub, fingerprint)["root"] == scope
+        assert local.run("remote", "enroll", "atlas-fixture", scope, pub, fingerprint, check=False).returncode
+        assert local.json("remote", "list")[0]["fingerprint"] == fingerprint
+        status = local.json("remote", "status", "atlas-fixture")
+        assert status["host"]["root"] == scope and status["latency_ms"] < 6000
+        server.host_key = paramiko.RSAKey.generate(2048)
+        changed = local.run("remote", "status", "atlas-fixture", check=False)
+        assert changed.returncode and "host key verification failed" in changed.stderr, changed.stderr
+        server.host_key = key
+        settings = config.read_text()
+        config.write_text("UnexpectedOption fail\n")
+        assert local.run("remote", "status", "atlas-fixture", check=False).returncode
+        config.write_text(settings)
+        assert local.json("remote", "revoke", "atlas-fixture")["revoked"] == "atlas-fixture"
+        assert local.json("remote", "list") == []
+        assert local.run("remote", "status", "atlas-fixture", check=False).returncode
+    print("PASS pinned host enrollment, identity authentication, changed-key and invalid-configuration denial, and local revocation")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--bin-dir", type=Path, required=True)
@@ -175,3 +212,4 @@ if __name__ == "__main__":
         base = Path(directory)
         with Atlas(base / "remote", options.bin_dir, False) as remote:
             test_agent(base, remote)
+            test_enrollment(base / "enrollment", remote)

@@ -55,6 +55,7 @@ devatlas restore inspect|services-ready PLAN
 devatlas restore apply|rollback PLAN --approve HASH [--approve-services]
 devatlas mcp serve --grant ID | grant create ROOT MINUTES EXCERPT_BYTES [--lineage] | grant list ROOT | grant revoke ID
 devatlas storage review ROOT | plan ROOT KEEP MOVE... | inspect PLAN | apply|restore PLAN --approve HASH
+devatlas remote enroll ALIAS ROOT_ID HOST_PUBLIC_KEY SHA256:FINGERPRINT | list | status ALIAS | revoke ALIAS
 
 Use devatlasd --foreground when running without systemd.";
 
@@ -86,6 +87,9 @@ fn run() -> Result<(), String> {
     if verb == "--version" {
         println!("devatlas {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
+    }
+    if verb == "remote" {
+        return devatlas::remote::command(args.collect()).map_err(|error| error.to_string());
     }
     if let Some(
         command @ ("run" | "runs" | "artifact" | "lineage" | "timeline" | "vault" | "capture"

@@ -18,6 +18,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod client;
+pub use client::command;
+
 const MAX_RESULTS: u64 = 20;
 const MAX_DEADLINE_MS: u64 = 2500;
 const MAX_EXCERPT_BYTES: usize = 512;

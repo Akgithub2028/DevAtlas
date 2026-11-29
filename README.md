@@ -132,6 +132,22 @@ env_vars = ["XDG_RUNTIME_DIR", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HO
 
 The stdio endpoint exposes scoped search, hit lookup, symbol listing and optional lineage metadata under MCP 2025-11-25. [MCP stdio contract](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) · [Codex MCP setup](https://developers.openai.com/codex/mcp) · [Claude Code MCP setup](https://code.claude.com/docs/en/mcp)
 
+## SSH host enrollment
+
+On the Linux host, run the normal per-user `devatlasd` service, add and index the folder, then run `devatlas-remote share ROOT_ID` under the same user. The SSH session needs the same private `XDG_RUNTIME_DIR` and DevAtlas data directories as the daemon. For a background service use the user service's runtime directory, typically `/run/user/UID`. To enforce a smaller index quota on the host, set `DEVATLAS_INDEX_BYTES` in the daemon's service environment.
+
+On the client, create an OpenSSH host alias with its intended user and identity or agent. Obtain the server public key file and verify its SHA256 fingerprint independently with the host operator. Then enroll the exact root and pin the key.
+
+```sh
+devatlas remote enroll research-box ROOT_ID /path/to/ssh_host_ed25519_key.pub SHA256:VERIFIED_FINGERPRINT
+devatlas remote list
+devatlas remote status research-box
+```
+
+`DEVATLAS_SSH_CONFIG` can point to a separate absolute OpenSSH configuration file. The client uses public-key authentication and its private pin while disabling forwarding, multiplexing, and SSH key updates. After independently verifying a rotated host key, revoke and enroll the host again. Use `devatlas remote revoke ALIAS` on the client or `devatlas-remote unshare ROOT_ID` on the host to remove access.
+
+For a dedicated key, the host operator can use a restricted `authorized_keys` entry such as `restrict,command="/usr/bin/devatlas-remote serve --stdio" ssh-ed25519 PUBLIC_KEY`. Arrange the daemon environment through the host account's service or a fixed local wrapper for the forced command.
+
 ## Scope and operating limits
 
 - Root selection rejects symlinked paths, overlapping grants and protected directories. Use `roots remove ROOT_ID` to revoke access immediately and queue index cleanup.
