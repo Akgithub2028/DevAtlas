@@ -359,6 +359,7 @@ fn dispatch(
 }
 
 struct Engine {
+    enricher: crate::enrichment::Enricher,
     storage: Storage,
     protected_dirs: Vec<PathBuf>,
     db: Db,
@@ -384,6 +385,7 @@ impl Engine {
         Ok(Self {
             storage,
             protected_dirs,
+            enricher: crate::enrichment::Enricher::new(),
             db,
             projector: Some(projector),
             last_projection: Instant::now(),
@@ -599,6 +601,7 @@ impl Engine {
         if let Some(root) = roots.iter().find(|r| r.coverage == "revoked") {
             catalog::purge_revoke(&self.db, &root.id)?;
         }
+        let enriching = self.enricher.step(&self.db, &roots)?;
         let projecting = self.project()?;
         self.storage.write_paused.store(false, Ordering::Relaxed);
         if self.scanner.is_none() {
@@ -633,7 +636,7 @@ impl Engine {
             }
             return Ok(true);
         }
-        Ok(projecting || roots.iter().any(|r| r.coverage == "revoked"))
+        Ok(enriching || projecting || roots.iter().any(|r| r.coverage == "revoked"))
     }
 
     fn project(&mut self) -> sqlite::Result<bool> {

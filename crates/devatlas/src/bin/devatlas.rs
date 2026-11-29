@@ -341,20 +341,48 @@ fn safe(text: &str) -> String {
 
 fn print_response(response: &Response, op: u64, json: bool) {
     if json {
-        let roots: Vec<_> = response.roots.iter().map(|r| format!(
-            "{{\"id\":{},\"workspace\":{},\"path\":{},\"path_bytes\":{},\"coverage\":{},\"job\":{},\"watched\":{},\"last_reconciled\":{},\"poll\":{}}}",
-            quote(&r.id), quote(&r.workspace), quote(&String::from_utf8_lossy(&r.path)),
-            quote(&linux::hex(&r.path)), quote(&r.coverage), quote(&r.job), r.watched,r.last_reconciled,r.poll)).collect();
-        let hits: Vec<_> = response.hits.iter().map(|h| format!(
-            "{{\"id\":{},\"root\":{},\"workspace\":{},\"path\":{},\"path_bytes\":{},\"kind\":{},\"revision\":{},\"line\":{},\"offset\":{},\"snippet\":{},\"match_start\":{},\"match_end\":{},\"state\":{}}}",
-            quote(&h.id),quote(&h.root),quote(&h.workspace),quote(&String::from_utf8_lossy(&h.path)),
-            quote(&linux::hex(&h.path)),quote(&h.kind),h.revision,h.line,h.offset,quote(&h.snippet),
-            h.match_start,h.match_end,quote(&h.state))).collect();
-        println!(
-            "{{\"daemon\":true,\"backend\":\"tantivy\",\"request_id\":{},\"roots\":[{}],\"hits\":[{}],\"cursor\":{},\"partial\":{},\"files\":{},\"content_files\":{},\"bytes\":{},\"limit\":{},\"generation\":{},\"checkpoint\":{},\"pending\":{},\"free\":{},\"watch_overflows\":{},\"extraction_pending\":{},\"rebuilding\":{},\"write_paused\":{}}}",
-            response.id,roots.join(","),hits.join(","),quote(&response.cursor),response.partial,
-            response.files,response.content_files,response.bytes,response.limit,response.generation,
-            response.checkpoint,response.pending,response.free,response.watch_overflows,response.extraction_pending,response.rebuilding,response.write_paused);
+        let roots: Vec<_> = response
+            .roots
+            .iter()
+            .map(|r| {
+                serde_json::json!({
+                    "id": r.id, "workspace": r.workspace, "path": String::from_utf8_lossy(&r.path),
+                    "path_bytes": linux::hex(&r.path), "coverage": r.coverage, "job": r.job,
+                    "watched": r.watched, "last_reconciled": r.last_reconciled, "poll": r.poll,
+                })
+            })
+            .collect();
+        let hits: Vec<_> = response
+            .hits
+            .iter()
+            .map(|h| {
+                let location = h.locations.first().map(|l| serde_json::json!({
+                "kind": l.kind, "page": l.page, "cell": l.cell, "index": l.index,
+                "line": l.line, "column": l.column, "start_ms": l.start_ms, "end_ms": l.end_ms,
+                "bbox": [l.x, l.y, l.width, l.height], "confidence": l.confidence,
+                "symbol": l.symbol, "oid": l.oid,
+            }));
+                serde_json::json!({
+                    "id": h.id, "root": h.root, "workspace": h.workspace,
+                    "path": String::from_utf8_lossy(&h.path), "path_bytes": linux::hex(&h.path),
+                    "kind": h.kind, "revision": h.revision, "line": h.line, "offset": h.offset,
+                    "snippet": h.snippet, "match_start": h.match_start, "match_end": h.match_end,
+                    "state": h.state, "location": location,
+                })
+            })
+            .collect();
+        let output = serde_json::json!({
+            "daemon": true, "backend": "tantivy", "request_id": response.id,
+            "roots": roots, "hits": hits, "cursor": response.cursor, "partial": response.partial,
+            "files": response.files, "content_files": response.content_files, "bytes": response.bytes,
+            "limit": response.limit, "generation": response.generation, "checkpoint": response.checkpoint,
+            "pending": response.pending, "free": response.free, "watch_overflows": response.watch_overflows,
+            "extraction_pending": response.extraction_pending, "rebuilding": response.rebuilding,
+            "write_paused": response.write_paused,
+            "enrichment_pending": response.enrichment_pending, "enrichment_partial": response.enrichment_partial,
+            "sandbox_abi": response.sandbox_abi,
+        });
+        println!("{output}");
         return;
     }
     for root in &response.roots {
@@ -376,6 +404,17 @@ fn print_response(response: &Response, op: u64, json: bool) {
             hit.kind,
             hit.id
         );
+        if let Some(loc) = hit.locations.first() {
+            let position = match loc.kind.as_str() {
+                "pdf_page" => format!("page {}", loc.page),
+                "media" => format!("{}–{} ms", loc.start_ms, loc.end_ms),
+                "notebook_cell" => format!("cell {}", loc.index),
+                "symbol" => format!("{} at {}:{}", safe(&loc.symbol), loc.line, loc.column),
+                "git_commit" => loc.oid.clone(),
+                _ => loc.kind.clone(),
+            };
+            println!("  {position}");
+        }
         if !hit.snippet.is_empty() {
             println!("  {}", safe(&hit.snippet));
         }
@@ -388,6 +427,12 @@ fn print_response(response: &Response, op: u64, json: bool) {
             response.pending,
             response.bytes,
             response.limit
+        );
+    }
+    if op == ipc::STATUS && (response.enrichment_pending > 0 || response.enrichment_partial > 0) {
+        println!(
+            "{} extraction jobs queued · {} files with partial extraction",
+            response.enrichment_pending, response.enrichment_partial
         );
     }
     if response.partial {

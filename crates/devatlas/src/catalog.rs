@@ -153,7 +153,7 @@ impl Storage {
     pub(crate) fn writer(&self) -> Result<Db> {
         let db = Db::open(&self.dir.join("catalog.sqlite"), true)?;
         let version = db.scalar("PRAGMA user_version", &[])?;
-        if version > 2 {
+        if version > 3 {
             return Err(Error(17));
         }
         db.exec(
@@ -165,6 +165,10 @@ impl Storage {
             if version < 2 {
                 db.exec("ALTER TABLE revisions ADD COLUMN hash_algorithm TEXT NOT NULL DEFAULT 'sha256';
                          PRAGMA user_version=2")?;
+            }
+            if version < 3 {
+                db.exec(crate::enrichment::SCHEMA)?;
+                db.exec("PRAGMA user_version=3")?;
             }
             Ok(())
         })?;

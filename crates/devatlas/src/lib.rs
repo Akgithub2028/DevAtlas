@@ -1,4 +1,6 @@
 pub mod catalog;
+mod enrichment;
+mod extract;
 pub mod ipc;
 pub mod linux;
 pub mod policy;

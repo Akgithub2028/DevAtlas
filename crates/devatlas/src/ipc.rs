@@ -11,7 +11,7 @@ use std::{
 };
 
 pub const MAJOR: u64 = 1;
-pub const MINOR: u64 = 0;
+pub const MINOR: u64 = 1;
 pub const MAX_FRAME: usize = 1024 * 1024;
 pub const STATUS: u64 = 1;
 pub const ADD_ROOT: u64 = 2;
@@ -205,6 +205,13 @@ message!(Hit,
     1 => id: text, 2 => root: text, 3 => workspace: text, 4 => path: bytes, 5 => kind: text,
     6 => revision: int, 7 => line: int, 8 => offset: int, 9 => snippet: text, 10 => match_start: int,
     11 => match_end: int, 12 => state: text,
+    13 => locations: Location,
+);
+message!(Location,
+    1 => kind: text, 2 => page: int, 3 => cell: text, 4 => index: int,
+    5 => line: int, 6 => column: int, 7 => start_ms: int, 8 => end_ms: int,
+    9 => x: int, 10 => y: int, 11 => width: int, 12 => height: int,
+    13 => confidence: int, 14 => symbol: text, 15 => oid: text,
 );
 message!(RootInfo,
     1 => id: text, 2 => workspace: text, 3 => path: bytes, 4 => coverage: text,
@@ -215,6 +222,7 @@ message!(Response,
     6 => hits: Hit, 7 => roots: RootInfo, 8 => cursor: text, 9 => partial: flag,
     10 => files: int, 11 => content_files: int, 12 => bytes: int, 13 => limit: int,
     14 => generation: int, 15 => checkpoint: int, 16 => pending: int, 17 => free: int, 18 => watch_overflows: int, 19 => extraction_pending: int, 20 => rebuilding: flag, 21 => write_paused: flag,
+    22 => enrichment_pending: int, 23 => enrichment_partial: int, 24 => sandbox_abi: int,
 );
 
 impl Request {

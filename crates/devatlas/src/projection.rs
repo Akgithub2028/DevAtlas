@@ -242,8 +242,9 @@ impl Projector {
             Int(next),
         ];
         let estimate = db.scalar(
-            "SELECT coalesce(sum(length(CAST(r.body AS BLOB))*16 + length(f.path)*6 + 128),0)
+            "SELECT coalesce(sum((length(CAST(r.body AS BLOB))+coalesce(length(CAST(e.body AS BLOB)),0))*16 + length(f.path)*6 + 128),0)
             FROM files f JOIN revisions r ON r.id=f.id AND r.rev=f.rev
+            LEFT JOIN enrichments e ON e.id=f.id AND e.rev=f.rev
             WHERE f.id IN (SELECT file_id FROM changes WHERE seq>?1 AND seq<=?2
                 UNION SELECT id FROM files WHERE id>?3 AND id<=?4)",
             &range,
@@ -268,8 +269,10 @@ impl Projector {
         drop(rows);
         let updating = |projector: &mut Self| -> Result<()> {
             let mut doc = db.prepare(
-                "SELECT f.root,f.name,f.shown,f.kind,f.ext,f.mtime,f.rev,r.body
+                "SELECT f.root,f.name,f.shown,f.kind,f.ext,f.mtime,f.rev,
+                CASE WHEN e.body<>'' THEN r.body || char(10) || e.body ELSE r.body END
                 FROM files f JOIN revisions r ON r.id=f.id AND r.rev=f.rev
+                LEFT JOIN enrichments e ON e.id=f.id AND e.rev=f.rev
                 JOIN roots ON roots.id=f.root AND roots.coverage!='revoked' WHERE f.id=?1",
             )?;
             let f = projector.fields;

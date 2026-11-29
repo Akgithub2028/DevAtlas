@@ -53,6 +53,25 @@ message Hit {
   uint64 match_start = 10;
   uint64 match_end = 11;
   string state = 12;
+  repeated Location locations = 13;
+}
+
+message Location {
+  string kind = 1;
+  uint64 page = 2;
+  string cell = 3;
+  uint64 index = 4;
+  uint64 line = 5;
+  uint64 column = 6;
+  uint64 start_ms = 7;
+  uint64 end_ms = 8;
+  uint64 x = 9;
+  uint64 y = 10;
+  uint64 width = 11;
+  uint64 height = 12;
+  uint64 confidence = 13;
+  string symbol = 14;
+  string oid = 15;
 }
 
 message RootInfo {
@@ -88,4 +107,7 @@ message Response {
   uint64 extraction_pending = 19;
   bool rebuilding = 20;
   bool write_paused = 21;
+  uint64 enrichment_pending = 22;
+  uint64 enrichment_partial = 23;
+  uint64 sandbox_abi = 24;
 }

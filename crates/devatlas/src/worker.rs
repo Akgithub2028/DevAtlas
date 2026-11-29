@@ -3,8 +3,8 @@
 use std::{
     ffi::{c_char, CString},
     fs::File,
-    io::{self, Read},
-    os::unix::process::CommandExt,
+    io::{self, Read, Seek, Write},
+    os::{fd::FromRawFd, unix::process::CommandExt},
     process::{Command, Stdio},
     sync::mpsc,
     thread,
@@ -14,6 +14,7 @@ use std::{
 unsafe extern "C" {
     fn atlas_landlock_abi() -> i32;
     fn atlas_restrict_worker(program: *const c_char) -> i32;
+    fn memfd_create(name: *const c_char, flags: u32) -> i32;
     fn kill(pid: i32, signal: i32) -> i32;
 }
 
@@ -30,6 +31,17 @@ pub(crate) enum Error {
 pub(crate) fn sandbox_abi() -> i32 {
     // The query has no side effects.
     unsafe { atlas_landlock_abi() }
+}
+
+pub(crate) fn buffer(bytes: &[u8]) -> io::Result<File> {
+    let fd = unsafe { memfd_create(c"devatlas-decoder-input".as_ptr(), 1) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut file = unsafe { File::from_raw_fd(fd) };
+    file.write_all(bytes)?;
+    file.rewind()?;
+    Ok(file)
 }
 
 pub(crate) fn run(
@@ -86,6 +98,7 @@ pub(crate) fn run(
     });
 
     let deadline = Instant::now() + timeout;
+    let mut reaped = false;
     let result = (|| {
         let mut output = None;
         loop {
@@ -105,15 +118,21 @@ pub(crate) fn run(
             // Delay reaping until the output pipe has closed. While waiting,
             // the leader's PID cannot be recycled into another process group.
             match child.try_wait().map_err(|_| Error::Decode)? {
-                Some(status) if status.success() => return Ok(output.unwrap_or_default()),
-                Some(_) => return Err(Error::Decode),
+                Some(status) => {
+                    reaped = true;
+                    return if status.success() {
+                        Ok(output.unwrap_or_default())
+                    } else {
+                        Err(Error::Decode)
+                    };
+                }
                 None => thread::sleep(Duration::from_millis(10)),
             }
         }
     })();
     if result.is_err() {
         // Do not signal a PID after it has been reaped.
-        if !matches!(child.try_wait(), Ok(Some(_))) {
+        if !reaped {
             unsafe { kill(-(child.id() as i32), 9) };
         }
         let _ = child.wait();
@@ -129,8 +148,16 @@ mod tests {
     #[test]
     fn bounded_sandboxed_decoder() {
         let available = sandbox_abi() >= 3;
-        let decode = |limit| run("/usr/bin/printf", &["hello"], File::open("/dev/null").unwrap(),
-            limit, Duration::from_secs(1), || false);
+        let decode = |limit| {
+            run(
+                "/usr/bin/printf",
+                &["hello"],
+                File::open("/dev/null").unwrap(),
+                limit,
+                Duration::from_secs(1),
+                || false,
+            )
+        };
         if available {
             assert_eq!(decode(5).unwrap(), b"hello");
             assert!(matches!(decode(4), Err(Error::OutputLimit)));

@@ -81,6 +81,16 @@ pub fn status(storage: &Storage, request: &Request) -> Result<Response> {
              WHERE (?1='' OR r.workspace=?1) AND r.coverage!='revoked'",
             scope,
         )? as u64;
+        response.enrichment_pending = db.scalar(
+            "SELECT count(*) FROM enrichments e
+            JOIN files f ON f.id=e.id JOIN roots r ON r.id=f.root WHERE e.state='queued'
+            AND (?1='' OR r.workspace=?1) AND r.coverage!='revoked'",
+            scope,
+        )? as u64;
+        response.enrichment_partial = db.scalar("SELECT count(*) FROM enrichments e
+            JOIN files f ON f.id=e.id JOIN roots r ON r.id=f.root WHERE e.state NOT IN ('queued','indexed')
+            AND (?1='' OR r.workspace=?1) AND r.coverage!='revoked'", scope)? as u64;
+        response.sandbox_abi = crate::worker::sandbox_abi().max(0) as u64;
         let clock = storage.snapshot()?.clock;
         response.checkpoint = clock.sequence as u64;
         response.generation = clock.generation as u64;
@@ -89,6 +99,8 @@ pub fn status(storage: &Storage, request: &Request) -> Result<Response> {
             .write_paused
             .load(std::sync::atomic::Ordering::Relaxed);
         response.partial = response.pending > 0
+            || response.enrichment_pending > 0
+            || response.enrichment_partial > 0
             || response.extraction_pending > 0
             || response
                 .roots
@@ -231,7 +243,9 @@ impl Query {
 
 const ROWS: usize = 1024;
 const SELECT: &str = "SELECT f.id,f.path,f.rev,f.dev,f.ino,f.size,f.mtime,f.ctime,f.kind,
-    f.root,r.state,r.body,rt.workspace,f.shown,f.name";
+    f.root,coalesce(e.state,r.state),r.body,rt.workspace,f.shown,f.name,
+    e.body,e.anchors,e.generation";
+const ENRICHMENT_JOIN: &str = "LEFT JOIN enrichments e ON e.id=f.id AND e.rev=f.rev";
 
 struct MatchContext<'a> {
     req: &'a Request,
@@ -335,7 +349,7 @@ fn run_query(
     let mut last: Option<Rank> = None;
     let mut stmt = db.prepare(&format!(
         "{SELECT} FROM files f JOIN roots rt ON rt.id=f.root
-        JOIN revisions r ON r.id=f.id AND r.rev=f.rev WHERE f.id=?1 AND f.rev=?2
+        JOIN revisions r ON r.id=f.id AND r.rev=f.rev {ENRICHMENT_JOIN} WHERE f.id=?1 AND f.rev=?2
         AND rt.coverage!='revoked'"
     ))?;
     for (examined, rank) in candidates.into_iter().enumerate() {
@@ -525,26 +539,46 @@ fn candidate(
     };
     let relative = linux::path(stmt.blob(1));
     let body = stmt.text(11);
+    if !validate(root, dir, relative, stmt) {
+        return Ok(None);
+    }
     let req = context.req;
-    let found = match req.mode {
-        ipc::LITERAL => find_text(&body, &req.query, req.fold),
+    let locate = |body: &str| match req.mode {
+        ipc::LITERAL => find_text(body, &req.query, req.fold),
         ipc::REGEX => context
             .query
             .regex
             .as_ref()
             .unwrap()
-            .find(&body)
+            .find(body)
             .map(|m| (m.start(), m.end())),
         _ => context
             .query
             .terms
             .iter()
-            .find_map(|term| find_text(&body, term, true)),
+            .find_map(|term| find_text(body, term, true)),
     };
-    if req.mode != ipc::LEXICAL && found.is_none() {
-        return Ok(None);
+    let found = locate(&body);
+    let mut spans = spans(stmt);
+    if !spans.is_empty() {
+        let extracted = stmt.text(15);
+        for (index, span) in spans.drain(..).enumerate() {
+            if let Some(chunk) = extracted.get(span.start..span.end) {
+                if let Some(matched) = locate(chunk) {
+                    return Ok(Some(enriched_hit(
+                        stmt,
+                        root,
+                        relative,
+                        chunk,
+                        Some(matched),
+                        index,
+                        span.anchor,
+                    )));
+                }
+            }
+        }
     }
-    if !validate(root, dir, relative, stmt) {
+    if req.mode != ipc::LEXICAL && found.is_none() {
         return Ok(None);
     }
     Ok(Some(to_hit(stmt, root, relative, &body, found)))
@@ -632,14 +666,81 @@ fn to_hit(
     hit
 }
 
+fn spans(stmt: &Stmt<'_>) -> Vec<crate::enrichment::Span> {
+    serde_json::from_str(&stmt.text(16)).unwrap_or_default()
+}
+
+fn enriched_hit(
+    stmt: &Stmt<'_>,
+    root: &Root,
+    relative: &Path,
+    body: &str,
+    matched: Option<(usize, usize)>,
+    index: usize,
+    anchor: crate::extract::Anchor,
+) -> Hit {
+    let mut hit = to_hit(stmt, root, relative, body, matched);
+    if matched.is_none() {
+        hit.snippet = body[..body.floor_char_boundary(2048)].into();
+    }
+    hit.line = anchor.line.into();
+    hit.id = format!("e.{}.{}.{}.{index}", stmt.int(0), stmt.int(2), stmt.int(17));
+    hit.locations.push(ipc::Location {
+        kind: anchor.kind,
+        page: anchor.page.into(),
+        cell: anchor.cell,
+        index: anchor.index.into(),
+        line: anchor.line.into(),
+        column: anchor.column.into(),
+        start_ms: anchor.start_ms,
+        end_ms: anchor.end_ms,
+        x: anchor.bbox[0].into(),
+        y: anchor.bbox[1].into(),
+        width: anchor.bbox[2].into(),
+        height: anchor.bbox[3].into(),
+        confidence: anchor.confidence.into(),
+        symbol: anchor.symbol,
+        oid: anchor.oid,
+    });
+    hit
+}
+
 pub fn get_hit(storage: &Storage, request: &Request) -> Result<Response> {
-    let (id, rev, offset, len) =
-        parse_hit(&request.hit).ok_or(Failure("invalid_request", "invalid hit identifier"))?;
+    let (identity, locator) = if let Some(id) = request.hit.strip_prefix("e.") {
+        let (first, index) = id
+            .rsplit_once('.')
+            .ok_or(Failure("invalid_request", "invalid locator"))?;
+        let (identity, generation) = first
+            .rsplit_once('.')
+            .ok_or(Failure("invalid_request", "invalid generation"))?;
+        let (id, rev) = identity
+            .split_once('.')
+            .ok_or(Failure("invalid_request", "invalid locator identity"))?;
+        let invalid = |_| Failure("invalid_request", "invalid locator identifier");
+        (
+            (
+                id.parse::<i64>().map_err(invalid)?,
+                rev.parse::<i64>().map_err(invalid)?,
+                0,
+                0,
+            ),
+            Some((
+                generation.parse::<i64>().map_err(invalid)?,
+                index.parse::<usize>().map_err(invalid)?,
+            )),
+        )
+    } else {
+        (
+            parse_hit(&request.hit).ok_or(Failure("invalid_request", "invalid hit identifier"))?,
+            None,
+        )
+    };
+    let (id, rev, offset, len) = identity;
     let db = storage.read()?;
     let roots = catalog::roots(&db)?;
     let mut stmt = db.prepare(&format!(
         "{SELECT} FROM files f JOIN roots rt ON rt.id=f.root
-        JOIN revisions r ON r.id=f.id AND r.rev=f.rev WHERE f.id=?1 AND f.rev=?2
+        JOIN revisions r ON r.id=f.id AND r.rev=f.rev {ENRICHMENT_JOIN} WHERE f.id=?1 AND f.rev=?2
         AND rt.coverage!='revoked' AND (?3='' OR rt.workspace=?3) AND (?4='' OR rt.id=?4)"
     ))?;
     stmt.bind(&[
@@ -669,7 +770,17 @@ pub fn get_hit(storage: &Storage, request: &Request) -> Result<Response> {
         }
         Some((offset, end))
     };
-    let mut hit = to_hit(&stmt, root, relative, &body, found);
+    let mut hit = if let Some((generation, index)) = locator {
+        if stmt.int(17) != generation {
+            return Err(stale());
+        }
+        let span = spans(&stmt).into_iter().nth(index).ok_or_else(stale)?;
+        let body = stmt.text(15);
+        let chunk = body.get(span.start..span.end).ok_or_else(stale)?;
+        enriched_hit(&stmt, root, relative, chunk, None, index, span.anchor)
+    } else {
+        to_hit(&stmt, root, relative, &body, found)
+    };
     if request.op == ipc::RESOLVE {
         hit.snippet.clear();
         hit.match_start = 0;
