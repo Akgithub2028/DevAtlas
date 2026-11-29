@@ -14,6 +14,8 @@ enum Operation {
   GET_HIT = 7;
   RESOLVE_LOCATION = 8;
   CANCEL = 9;
+  INSPECT = 10;
+  PREVIEW = 11;
 }
 
 enum QueryMode {
@@ -116,4 +118,5 @@ message Response {
   uint64 enrichment_pending = 22;
   uint64 enrichment_partial = 23;
   uint64 sandbox_abi = 24;
+  bytes preview = 25;
 }

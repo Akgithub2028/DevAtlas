@@ -192,6 +192,23 @@ impl Storage {
     }
 }
 
+pub(crate) fn stamp_by_path(
+    db: &Db,
+    root: &str,
+    path: &Path,
+    revision: i64,
+) -> Result<Option<Stamp>> {
+    let mut row = db.prepare(
+        "SELECT dev,ino,size,mtime,ctime FROM files WHERE root=?1 AND path=?2 AND rev=?3",
+    )?;
+    row.bind(&[Text(root), Blob(path.as_os_str().as_bytes()), Int(revision)])?;
+    Ok(if row.next()? {
+        Some(stamp(&row, 0))
+    } else {
+        None
+    })
+}
+
 pub(crate) fn roots(db: &Db) -> Result<Vec<Root>> {
     let mut stmt = db.prepare(
         "SELECT r.id,r.workspace,r.path,r.dev,r.ino,r.birth,r.poll,r.scan_gen,

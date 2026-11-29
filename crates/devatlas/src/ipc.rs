@@ -22,6 +22,8 @@ pub const SEARCH: u64 = 6;
 pub const HIT: u64 = 7;
 pub const RESOLVE: u64 = 8;
 pub const CANCEL: u64 = 9;
+pub const INSPECT: u64 = 10;
+pub const PREVIEW: u64 = 11;
 
 pub const LEXICAL: u64 = 0;
 pub const LITERAL: u64 = 1;
@@ -224,7 +226,7 @@ message!(Response,
     6 => hits: Hit, 7 => roots: RootInfo, 8 => cursor: text, 9 => partial: flag,
     10 => files: int, 11 => content_files: int, 12 => bytes: int, 13 => limit: int,
     14 => generation: int, 15 => checkpoint: int, 16 => pending: int, 17 => free: int, 18 => watch_overflows: int, 19 => extraction_pending: int, 20 => rebuilding: flag, 21 => write_paused: flag,
-    22 => enrichment_pending: int, 23 => enrichment_partial: int, 24 => sandbox_abi: int,
+    22 => enrichment_pending: int, 23 => enrichment_partial: int, 24 => sandbox_abi: int, 25 => preview: bytes,
 );
 
 impl Request {

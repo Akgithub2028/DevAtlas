@@ -81,6 +81,10 @@ def main():
             assert hit["location"]["kind"] == "pdf_page", hit
             assert hit["location"]["page"] == 2, hit
             assert atlas.json("resolve", hit["id"])["hits"][0]["location"] == hit["location"]
+            assert atlas.json("preview", hit["id"])["preview_png"].startswith("89504e470d0a1a0a")
+            inspected = atlas.json("inspect", root / "kernels.py")["hits"][0]
+            assert "recover_precision" in inspected["snippet"]
+            assert atlas.run("inspect", base, check=False).returncode
             broken = eventually(lambda: atlas.json("search", "name:broken.pdf")["hits"])
             assert broken[0]["state"] == "decode_failed", broken
             assert atlas.json("status")["enrichment_partial"] >= 1

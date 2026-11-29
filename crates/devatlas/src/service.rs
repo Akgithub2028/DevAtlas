@@ -329,6 +329,8 @@ fn dispatch(
         ipc::SEARCH => search::run(storage, request, &budget),
         ipc::STATUS | ipc::LIST_ROOTS => search::status(storage, request),
         ipc::HIT | ipc::RESOLVE => search::get_hit(storage, request),
+        ipc::INSPECT => search::inspect(storage, request),
+        ipc::PREVIEW => search::preview(storage, request, &budget),
         ipc::ADD_ROOT | ipc::REMOVE_ROOT | ipc::SCAN => {
             let (reply, received) = mpsc::sync_channel(1);
             match controls.try_send(Control {

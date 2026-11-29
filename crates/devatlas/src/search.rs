@@ -819,7 +819,11 @@ pub fn get_hit(storage: &Storage, request: &Request) -> Result<Response> {
         let chunk = body.get(span.start..span.end).ok_or_else(stale)?;
         enriched_hit(&stmt, root, relative, chunk, None, index, span.anchor)
     } else {
-        to_hit(&stmt, root, relative, &body, found)
+        let mut hit = to_hit(&stmt, root, relative, &body, found);
+        if found.is_none() {
+            hit.snippet = body[..body.floor_char_boundary(2048)].to_owned();
+        }
+        hit
     };
     dependency(&mut hit, root, &dir, relative);
     if request.op == ipc::RESOLVE {
@@ -881,4 +885,175 @@ mod tests {
         assert_eq!((hit.start(), hit.end()), (3, 7));
         assert!(bounded_regex("CAFÉ", true).unwrap().is_match("café"));
     }
+}
+
+pub(crate) fn inspect(storage: &Storage, request: &Request) -> Result<Response> {
+    use std::path::Component;
+    let absolute = linux::path(&request.path);
+    if !absolute.is_absolute() || absolute.components().any(|p| p == Component::ParentDir) {
+        return Err(Failure(
+            "invalid_request",
+            "a native absolute path is required",
+        ));
+    }
+    let db = storage.read()?;
+    let denied = || Failure("permission_denied", "path is outside current root grants");
+    let roots = catalog::roots(&db)?;
+    let root = roots
+        .into_iter()
+        .find(|root| {
+            root.coverage != "revoked"
+                && absolute.starts_with(&root.path)
+                && (request.root.is_empty() || request.root == root.id)
+                && (request.workspace.is_empty() || request.workspace == root.workspace)
+        })
+        .ok_or_else(denied)?;
+    let dir = root.open().map_err(|_| denied())?;
+    let relative = absolute.strip_prefix(&root.path).map_err(|_| denied())?;
+    let directory = linux::open_beneath(&dir, relative, true).is_ok();
+    if relative.as_os_str().is_empty() || directory {
+        if !relative.as_os_str().is_empty()
+            && !matches!(policy::path_allowed_as(&dir, relative, true), Ok(true))
+        {
+            return Err(denied());
+        }
+        return Ok(Response {
+            roots: vec![root_info(root)],
+            ..Response::default()
+        });
+    }
+    let mut row = db.prepare(&format!(
+        "{SELECT} FROM files f JOIN roots rt ON rt.id=f.root
+        JOIN revisions r ON r.id=f.id AND r.rev=f.rev {ENRICHMENT_JOIN}
+        WHERE f.root=?1 AND f.path=?2 AND rt.coverage!='revoked'"
+    ))?;
+    use crate::sqlite::Value::Blob;
+    use std::os::unix::ffi::OsStrExt;
+    row.bind(&[Text(&root.id), Blob(relative.as_os_str().as_bytes())])?;
+    if !row.next()? || !validate(&root, &dir, relative, &row) {
+        return Err(Failure(
+            "stale_revision",
+            "the file is unavailable in the index",
+        ));
+    }
+    let mut hit = to_hit(&row, &root, relative, &row.text(11), None);
+    let body = row.text(11);
+    hit.snippet = body[..body.floor_char_boundary(2048)].to_owned();
+    let root_id = root.id.clone();
+    drop(row);
+    if db.scalar(
+        "SELECT EXISTS(SELECT 1 FROM roots WHERE id=?1 AND coverage!='revoked')",
+        &[Text(&root_id)],
+    )? == 0
+    {
+        return Err(denied());
+    }
+    Ok(Response {
+        hits: vec![hit],
+        roots: vec![root_info(root)],
+        ..Response::default()
+    })
+}
+
+pub(crate) fn preview(
+    storage: &Storage,
+    request: &Request,
+    budget: &RequestBudget,
+) -> Result<Response> {
+    let mut response = get_hit(storage, request)?;
+    let Some(hit) = response.hits.first_mut() else {
+        return Ok(response);
+    };
+    if !matches!(hit.kind.as_str(), "pdf" | "image") {
+        return Ok(response);
+    }
+    let db = storage.read()?;
+    let stale = || Failure("stale_revision", "preview revision is unavailable");
+    let root = catalog::roots(&db)?
+        .into_iter()
+        .find(|r| r.id == hit.root && r.coverage != "revoked")
+        .ok_or_else(stale)?;
+    let relative = linux::path(&hit.path)
+        .strip_prefix(&root.path)
+        .map_err(|_| stale())?;
+    let dir = root.open().map_err(|_| stale())?;
+    let file = linux::open_beneath(&dir, relative, false)
+        .and_then(|f| linux::readable(&f))
+        .map_err(|_| stale())?;
+    let stamp =
+        catalog::stamp_by_path(&db, &root.id, relative, hit.revision as i64)?.ok_or_else(stale)?;
+    if file
+        .metadata()
+        .map_or(true, |m| crate::linux::Stamp::from(m) != stamp)
+        || stamp.size > 256 * 1024 * 1024
+    {
+        return Err(stale());
+    }
+    let page = hit
+        .locations
+        .first()
+        .map_or(1, |loc| loc.page.max(1))
+        .to_string();
+    let args: &[&str] = if hit.kind == "pdf" {
+        &[
+            "-q",
+            "-f",
+            &page,
+            "-l",
+            &page,
+            "-singlefile",
+            "-scale-to",
+            "700",
+            "-png",
+            "-",
+        ]
+    } else {
+        &[
+            "-v",
+            "error",
+            "-nostdin",
+            "-threads",
+            "1",
+            "-max_pixels",
+            "20000000",
+            "-max_alloc",
+            "41943040",
+            "-protocol_whitelist",
+            "fd",
+            "-i",
+            "fd:",
+            "-map",
+            "0:v:0",
+            "-frames:v",
+            "1",
+            "-vf",
+            "scale=700:700:force_original_aspect_ratio=decrease",
+            "-threads",
+            "1",
+            "-f",
+            "image2pipe",
+            "-c:v",
+            "png",
+            "pipe:1",
+        ]
+    };
+    let tool = if hit.kind == "pdf" {
+        "/usr/bin/pdftoppm"
+    } else {
+        "/usr/bin/ffmpeg"
+    };
+    let png = crate::worker::run(
+        tool,
+        args,
+        file,
+        400 * 1024,
+        std::time::Duration::from_secs(5),
+        || budget.expired(),
+    )
+    .map_err(|_| Failure("unavailable", "isolated image preview is unavailable"))?;
+    get_hit(storage, request)?;
+    if png.starts_with(b"\x89PNG\r\n\x1a\n") {
+        response.preview = png;
+    }
+    Ok(response)
 }

@@ -94,6 +94,8 @@ fn run() -> Result<(), String> {
         Some("search") => ipc::SEARCH,
         Some("hit") => ipc::HIT,
         Some("resolve") => ipc::RESOLVE,
+        Some("inspect") => ipc::INSPECT,
+        Some("preview") => ipc::PREVIEW,
         Some("cancel") => ipc::CANCEL,
         _ => return Err("unknown command, use --help".into()),
     };
@@ -120,7 +122,7 @@ fn run() -> Result<(), String> {
             Some("--root")
                 if matches!(
                     request.op,
-                    ipc::SCAN | ipc::SEARCH | ipc::HIT | ipc::RESOLVE
+                    ipc::SCAN | ipc::SEARCH | ipc::HIT | ipc::RESOLVE | ipc::PREVIEW | ipc::INSPECT
                 ) =>
             {
                 request.root = next()?
@@ -160,7 +162,7 @@ fn run() -> Result<(), String> {
         }
     }
     match request.op {
-        ipc::ADD_ROOT => {
+        ipc::ADD_ROOT | ipc::INSPECT => {
             let path = PathBuf::from(one(&positional)?);
             let path = if path.is_absolute() {
                 path
@@ -170,14 +172,14 @@ fn run() -> Result<(), String> {
                     .join(path)
             };
             request.path = path.as_os_str().as_bytes().to_vec();
-            if request.workspace.is_empty() {
+            if request.op == ipc::ADD_ROOT && request.workspace.is_empty() {
                 request.workspace = "default".into();
             }
         }
         ipc::REMOVE_ROOT => {
             request.root = one(&positional)?.to_str().ok_or("invalid root ID")?.into()
         }
-        ipc::HIT | ipc::RESOLVE | ipc::CANCEL => {
+        ipc::HIT | ipc::RESOLVE | ipc::PREVIEW | ipc::CANCEL => {
             request.hit = one(&positional)?
                 .to_str()
                 .ok_or("invalid identifier")?
@@ -387,7 +389,7 @@ fn print_response(response: &Response, op: u64, json: bool) {
             "extraction_pending": response.extraction_pending, "rebuilding": response.rebuilding,
             "write_paused": response.write_paused,
             "enrichment_pending": response.enrichment_pending, "enrichment_partial": response.enrichment_partial,
-            "sandbox_abi": response.sandbox_abi,
+            "sandbox_abi": response.sandbox_abi, "preview_png": linux::hex(&response.preview),
         });
         println!("{output}");
         return;
