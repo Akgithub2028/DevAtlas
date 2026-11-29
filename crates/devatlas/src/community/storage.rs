@@ -11,10 +11,17 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    ffi::OsString,
-    fs::File,
-    io,
-    os::unix::fs::MetadataExt,
+    ffi::{CString, OsString},
+    fs::{self, File},
+    io::{self, Read, Write},
+    os::{
+        fd::AsRawFd,
+        unix::{
+            ffi::OsStrExt,
+            fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+        },
+    },
+    path::{Path, PathBuf},
 };
 
 const MAX_FILES: i64 = 220;
@@ -231,6 +238,251 @@ fn print_review(review: &Review) -> io::Result<()> {
     )
 }
 
+fn open_trash(path: &Path) -> io::Result<File> {
+    match fs::DirBuilder::new().mode(0o700).create(path) {
+        Ok(()) => {}
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(err) => return Err(err),
+    }
+    let directory = linux::open_root(path)?;
+    let meta = directory.metadata()?;
+    if meta.uid() != linux::uid() || meta.mode() & 0o077 != 0 {
+        return Err(store::error(
+            "trash directory is not private and user-owned",
+        ));
+    }
+    Ok(directory)
+}
+
+struct Trash {
+    files: File,
+    info: File,
+}
+
+fn trash(locations: &Locations) -> io::Result<Trash> {
+    let path = locations
+        .data
+        .parent()
+        .ok_or(io::ErrorKind::InvalidInput)?
+        .join("Trash");
+    open_trash(&path)?;
+    Ok(Trash {
+        files: open_trash(&path.join("files"))?,
+        info: open_trash(&path.join("info"))?,
+    })
+}
+
+fn parent(dir: &File, path: &str) -> io::Result<(File, String)> {
+    store::allowed(dir, path, false)?;
+    let (parent, name) = path.rsplit_once('/').unwrap_or((".", path));
+    Ok((store::file(dir, parent, true)?, name.into()))
+}
+
+fn rename(source: &File, name: &str, target: &File, next: &str) -> io::Result<()> {
+    let name = CString::new(name)?;
+    let next = CString::new(next)?;
+    let result = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            source.as_raw_fd(),
+            name.as_ptr(),
+            target.as_raw_fd(),
+            next.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+fn same_bytes(dir: &File, first: &str, second: &str) -> io::Result<bool> {
+    let mut first = linux::readable(&store::file(dir, first, false)?)?;
+    let mut second = linux::readable(&store::file(dir, second, false)?)?;
+    let mut a = [0u8; 8192];
+    let mut b = [0u8; 8192];
+    let mut bytes = 0;
+    loop {
+        let one = first.read(&mut a)?;
+        bytes += one;
+        if bytes as u64 > MAX_HASHED {
+            return Ok(false);
+        }
+        if one == 0 {
+            return Ok(second.read(&mut b[..1])? == 0);
+        }
+        if second.read_exact(&mut b[..one]).is_err() || a[..one] != b[..one] {
+            return Ok(false);
+        }
+    }
+}
+
+fn entry(plan: &Plan, index: usize) -> String {
+    format!("devatlas-{}-{index}", plan.id)
+}
+
+fn metadata_path(trash: &Trash, name: &str) -> PathBuf {
+    linux::fd_path(&trash.info).join(format!("{name}.trashinfo"))
+}
+
+fn write_info(trash: &Trash, name: &str, original: &Path) -> io::Result<()> {
+    let path: String = original
+        .as_os_str()
+        .as_bytes()
+        .iter()
+        .map(|&byte| {
+            if byte.is_ascii_alphanumeric() || b"/-_.~".contains(&byte) {
+                (byte as char).to_string()
+            } else {
+                format!("%{byte:02X}")
+            }
+        })
+        .collect();
+    let mut time: libc::tm = unsafe { std::mem::zeroed() };
+    let now = catalog::now() as libc::time_t;
+    let mut formatted = [0; 32];
+    unsafe {
+        libc::localtime_r(&now, &mut time);
+        libc::strftime(
+            formatted.as_mut_ptr(),
+            formatted.len(),
+            c"%Y-%m-%dT%H:%M:%S".as_ptr(),
+            &time,
+        );
+    }
+    let date = unsafe { std::ffi::CStr::from_ptr(formatted.as_ptr()) }.to_string_lossy();
+    let info_path = metadata_path(trash, name);
+    let mut info = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&info_path)?;
+    let result = writeln!(info, "[Trash Info]\nPath={path}\nDeletionDate={date}")
+        .and_then(|()| info.sync_all());
+    if result.is_err() {
+        let _ = fs::remove_file(info_path);
+    }
+    result
+}
+
+fn trash_one(
+    dir: &File,
+    root_path: &Path,
+    trash: &Trash,
+    keeper: &FileVersion,
+    item: &FileVersion,
+    name: &str,
+) -> io::Result<()> {
+    if inspect(dir, &keeper.path)? != *keeper
+        || inspect(dir, &item.path)? != *item
+        || !same_bytes(dir, &keeper.path, &item.path)?
+    {
+        return Err(store::error("storage plan revision changed"));
+    }
+    let (parent, leaf) = parent(dir, &item.path)?;
+    if parent.metadata()?.dev() != trash.files.metadata()?.dev() {
+        return Err(store::error(
+            "recoverable same-filesystem Trash unavailable",
+        ));
+    }
+    write_info(trash, name, &root_path.join(&item.path))?;
+    if let Err(err) = rename(&parent, &leaf, &trash.files, name) {
+        let _ = fs::remove_file(metadata_path(trash, name));
+        return Err(err);
+    }
+    let staged = inspect(&trash.files, name);
+    if !staged.is_ok_and(|staged| same_identity(item, &staged)) {
+        if rename(&trash.files, name, &parent, &leaf).is_ok() {
+            let _ = fs::remove_file(metadata_path(trash, name));
+        }
+        return Err(store::error(
+            "file changed while being moved; review Trash before retrying",
+        ));
+    }
+    trash.files.sync_all()?;
+    trash.info.sync_all()?;
+    parent.sync_all()
+}
+
+fn same_identity(original: &FileVersion, staged: &FileVersion) -> bool {
+    original.revision.dev == staged.revision.dev
+        && original.revision.ino == staged.revision.ino
+        && original.revision.digest == staged.revision.digest
+        && original.revision.bytes == staged.revision.bytes
+        && original.revision.mtime_ns == staged.revision.mtime_ns
+}
+
+fn apply(
+    locations: &Locations,
+    db: &Db,
+    id: &str,
+    approval: &str,
+    restore: bool,
+) -> io::Result<()> {
+    let _lease = store::lock(&locations.state.join("storage.lock"))?;
+    let mut review: Review = store::get(db, KIND, id)?;
+    if review.schema != 1 || review.hash != approval || hash(&review.plan)? != approval {
+        return Err(store::error(
+            "approval must match the reviewed storage plan",
+        ));
+    }
+    if !restore && review.plan.expires_utc_ms < store::timestamp() {
+        return Err(store::error("storage plan expired"));
+    }
+    let root = store::root(locations, &review.plan.root)?;
+    let dir = root.open()?;
+    let trash = trash(locations)?;
+    for index in 0..review.plan.moves.len() {
+        let file = &review.plan.moves[index];
+        let name = entry(&review.plan, index);
+        let staged = inspect(&trash.files, &name);
+        if restore {
+            if !matches!(
+                review.journal[index],
+                MoveState::Started | MoveState::Trashed | MoveState::Conflict
+            ) || !staged.is_ok_and(|value| same_identity(file, &value))
+            {
+                continue;
+            }
+            let (parent, leaf) = parent(&dir, &file.path)?;
+            // RENAME_NOREPLACE keeps the user's current file intact.
+            rename(&trash.files, &name, &parent, &leaf)?;
+            let _ = fs::remove_file(metadata_path(&trash, &name));
+            parent.sync_all()?;
+            review.journal[index] = MoveState::Restored;
+        } else {
+            if review.journal[index] == MoveState::Started
+                && staged.is_ok_and(|value| same_identity(file, &value))
+            {
+                review.journal[index] = MoveState::Trashed;
+            } else if matches!(
+                review.journal[index],
+                MoveState::Pending | MoveState::Conflict
+            ) {
+                if protected_paths(locations, &root.id)?.contains(&file.path) {
+                    review.journal[index] = MoveState::Conflict;
+                } else {
+                    review.journal[index] = MoveState::Started;
+                    store::replace(db, KIND, id, &review)?;
+                    let file = &review.plan.moves[index];
+                    review.journal[index] =
+                        if trash_one(&dir, &root.path, &trash, &review.plan.keeper, file, &name)
+                            .is_ok()
+                        {
+                            MoveState::Trashed
+                        } else {
+                            MoveState::Conflict
+                        };
+                }
+            }
+        }
+        store::replace(db, KIND, id, &review)?;
+    }
+    print_review(&review)
+}
+
 pub(super) fn command(locations: &Locations, args: Vec<OsString>) -> io::Result<()> {
     let values = args
         .iter()
@@ -243,13 +495,13 @@ pub(super) fn command(locations: &Locations, args: Vec<OsString>) -> io::Result<
     match values.as_slice() {
         ["review", root] => review(locations, root),
         ["plan", root, keep, paths @ ..] => preview(locations, &db, root, keep, paths),
+        ["apply", id, "--approve", hash] => apply(locations, &db, id, hash, false),
+        ["restore", id, "--approve", hash] => apply(locations, &db, id, hash, true),
         ["inspect", id] => {
             let review: Review = store::get(&db, KIND, id)?;
             store::root(locations, &review.plan.root)?.open()?;
             print_review(&review)
         }
-        _ => Err(store::error(
-            "usage: devatlas storage review ROOT | plan ROOT KEEP MOVE... | inspect PLAN",
-        )),
+        _ => Err(store::error("usage: devatlas storage review ROOT | plan ROOT KEEP MOVE... | inspect PLAN | apply|restore PLAN --approve HASH")),
     }
 }
