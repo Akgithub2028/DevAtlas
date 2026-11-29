@@ -37,7 +37,7 @@ CREATE TABLE IF NOT EXISTS history(
 ) WITHOUT ROWID;
 ";
 
-const COMMIT_LIMIT: usize = 1000;
+pub(crate) const COMMIT_LIMIT: usize = 2000;
 const REPO_LIMIT: i64 = 64;
 const OUTPUT_LIMIT: usize = 2 * 1024 * 1024;
 const POLL: i64 = 30;
@@ -141,6 +141,26 @@ pub(crate) fn set_grant(db: &Db, root: &Root, path: &Path) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn set_history_limit(db: &Db, root: &Root, limit: usize) -> Result<()> {
+    if !(1..=COMMIT_LIMIT).contains(&limit) {
+        return Err(Failure(
+            "invalid_request",
+            "Git history limit must be between 1 and 2000",
+        ));
+    }
+    db.transaction(|| {
+        db.run(
+            "UPDATE roots SET git_history_limit=?2 WHERE id=?1",
+            &[Text(&root.id), Int(limit as i64)],
+        )?;
+        db.run(
+            "UPDATE repositories SET refreshed=0 WHERE root=?1",
+            &[Text(&root.id)],
+        )
+    })?;
+    Ok(())
+}
+
 struct GitDir {
     path: PathBuf,
     primary: File,
@@ -233,7 +253,11 @@ impl Indexer {
                     self.active = None;
                     let current = roots
                         .iter()
-                        .find(|r| r.id == root.id && r.coverage != "revoked")
+                        .find(|r| {
+                            r.id == root.id
+                                && r.coverage != "revoked"
+                                && r.git_history_limit == root.git_history_limit
+                        })
                         .and_then(|r| git_dir(r, &relative))
                         .is_some_and(|dir| {
                             git_dir(&root, &relative).is_some_and(|old| old.path == dir.path)
@@ -276,11 +300,16 @@ impl Indexer {
                 let data = (|| {
                     let program = std::env::current_exe().ok()?;
                     let scope = linux::fd_path(&directory.primary);
+                    let limit = root.git_history_limit.to_string();
                     let common = directory.common.as_ref().map(linux::fd_path);
                     let stdin = worker::buffer(&[]).ok()?;
                     let bytes = worker::run_scoped(
                         &program,
-                        [OsStr::new("--git-worker"), directory.path.as_os_str()],
+                        [
+                            OsStr::new("--git-worker"),
+                            directory.path.as_os_str(),
+                            OsStr::new(&limit),
+                        ],
                         stdin,
                         OUTPUT_LIMIT,
                         Duration::from_secs(12),
@@ -335,7 +364,8 @@ fn persist(db: &Db, id: i64, history: Option<History>) -> sqlite::Result<()> {
 
 /// Entry point for the restricted subprocess. The daemon supplies the validated
 /// metadata directory and runs this process inside a filesystem and network sandbox.
-pub fn worker_main(path: &Path) -> std::io::Result<()> {
+pub fn worker_main(path: &Path, limit: usize) -> std::io::Result<()> {
+    let limit = limit.clamp(1, COMMIT_LIMIT);
     let repository = gix::open_opts(path, gix::open::Options::isolated().open_path_as_is(true))
         .map_err(std::io::Error::other)?;
     let mut queue = VecDeque::new();
@@ -366,7 +396,7 @@ pub fn worker_main(path: &Path) -> std::io::Result<()> {
         if !visited.insert(id) {
             continue;
         }
-        if result.commits.len() >= COMMIT_LIMIT {
+        if result.commits.len() >= limit {
             result.partial = true;
             break;
         }
@@ -390,7 +420,7 @@ pub fn worker_main(path: &Path) -> std::io::Result<()> {
             result.partial |= partial;
         }
         size += message.len() + paths.iter().map(String::len).sum::<usize>() + 512;
-        if size > 420_000 {
+        if size > 780_000 {
             result.partial = true;
             break;
         }
@@ -489,6 +519,7 @@ fn changed_paths<'repo>(
 
 pub(crate) fn search(
     db: &Db,
+    repository: Option<&str>,
     request: &Request,
     terms: &[String],
     budget: &RequestBudget,
@@ -526,6 +557,11 @@ pub(crate) fn search(
             continue;
         }
         let relative = linux::path(rows.blob(2));
+        if repository.is_some_and(|p| {
+            !(p == "." && relative.as_os_str().is_empty()) && relative != std::path::Path::new(p)
+        }) {
+            continue;
+        }
         if !*valid
             .entry(rows.int(0))
             .or_insert_with(|| git_dir(root, relative).is_some())

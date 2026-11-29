@@ -19,6 +19,7 @@ enum Operation {
   ENRICHMENT = 12;
   ROOT_SHELL = 13;
   ROOT_GIT = 14;
+  GIT_HISTORY = 15;
 }
 
 enum QueryMode {

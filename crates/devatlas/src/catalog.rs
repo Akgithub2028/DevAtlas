@@ -97,6 +97,7 @@ pub struct Root {
     pub notebook_outputs: bool,
     pub shell_search: bool,
     pub(crate) git_metadata: Option<crate::git::Grant>,
+    pub(crate) git_history_limit: usize,
     pub generation: i64,
     pub last_scan: i64,
     pub coverage: String,
@@ -157,7 +158,7 @@ impl Storage {
     pub(crate) fn writer(&self) -> Result<Db> {
         let db = Db::open(&self.dir.join("catalog.sqlite"), true)?;
         let version = db.scalar("PRAGMA user_version", &[])?;
-        if version > 11 {
+        if version > 12 {
             return Err(Error(17));
         }
         db.exec(
@@ -199,6 +200,10 @@ impl Storage {
                     ALTER TABLE roots ADD COLUMN git_birth INTEGER NOT NULL DEFAULT 0;
                     PRAGMA user_version=11")?;
             }
+            if version < 12 {
+                db.exec("ALTER TABLE roots ADD COLUMN git_history_limit INTEGER NOT NULL DEFAULT 1000;
+                    PRAGMA user_version=12")?;
+            }
             Ok(())
         })?;
         db.exec(
@@ -233,7 +238,7 @@ pub(crate) fn stamp_by_path(
 pub(crate) fn roots(db: &Db) -> Result<Vec<Root>> {
     let mut stmt = db.prepare(
         "SELECT r.id,r.workspace,r.path,r.dev,r.ino,r.birth,r.poll,r.scan_gen,
-        r.last_scan,r.coverage,r.watched,coalesce(j.state,'queued'),r.notebook_outputs,r.shell_search,r.git_path,r.git_dev,r.git_ino,r.git_birth FROM roots r
+        r.last_scan,r.coverage,r.watched,coalesce(j.state,'queued'),r.notebook_outputs,r.shell_search,r.git_path,r.git_dev,r.git_ino,r.git_birth,r.git_history_limit FROM roots r
         LEFT JOIN jobs j ON r.id=j.root ORDER BY r.id LIMIT 64",
     )?;
     let mut out = Vec::new();
@@ -253,6 +258,7 @@ pub(crate) fn roots(db: &Db) -> Result<Vec<Root>> {
             job: stmt.text(11),
             notebook_outputs: stmt.int(12) != 0,
             shell_search: stmt.int(13) != 0,
+            git_history_limit: stmt.int(18).clamp(1, 2000) as usize,
             git_metadata: (!stmt.blob(14).is_empty()).then(|| crate::git::Grant {
                 path: linux::path(stmt.blob(14)).to_owned(),
                 dev: stmt.int(15),

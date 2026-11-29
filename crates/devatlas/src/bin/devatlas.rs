@@ -22,6 +22,7 @@ devatlas roots list [--workspace NAME] [--json]
 devatlas roots remove ROOT_ID
 devatlas roots shell ROOT_ID on|off
 devatlas roots git-metadata ROOT_ID DIRECTORY|off
+devatlas roots git-history ROOT_ID LIMIT
 devatlas scan [--workspace NAME] [--root ID] [--wait]
 devatlas search [--workspace NAME] [--root ID] [--literal|--regex|--semantic|--hybrid]
                 [--case fold|sensitive] [--limit N] [--cursor TOKEN] [--json] QUERY
@@ -181,6 +182,7 @@ fn run() -> Result<(), String> {
             Some("remove") => ipc::REMOVE_ROOT,
             Some("shell") => ipc::ROOT_SHELL,
             Some("git-metadata") => ipc::ROOT_GIT,
+            Some("git-history") => ipc::GIT_HISTORY,
             _ => return Err("expected roots add, list or remove".into()),
         },
         Some("scan") => ipc::SCAN,
@@ -306,12 +308,15 @@ fn run() -> Result<(), String> {
                 request.path = path.as_os_str().as_bytes().to_vec();
             }
         }
-        ipc::ROOT_SHELL => {
+        ipc::ROOT_SHELL | ipc::GIT_HISTORY => {
             if positional.len() != 2 {
-                return Err("expected roots shell ROOT_ID on|off".into());
+                return Err("expected a root ID and setting value".into());
             }
             request.root = positional[0].to_str().ok_or("invalid root ID")?.into();
-            request.query = positional[1].to_str().ok_or("expected on or off")?.into();
+            request.query = positional[1]
+                .to_str()
+                .ok_or("expected setting value")?
+                .into();
         }
         ipc::REMOVE_ROOT => {
             request.root = one(&positional)?.to_str().ok_or("invalid root ID")?.into()

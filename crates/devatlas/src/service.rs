@@ -337,7 +337,8 @@ fn dispatch(
         | ipc::SCAN
         | ipc::ENRICHMENT
         | ipc::ROOT_SHELL
-        | ipc::ROOT_GIT => {
+        | ipc::ROOT_GIT
+        | ipc::GIT_HISTORY => {
             let (reply, received) = mpsc::sync_channel(1);
             match controls.try_send(Control {
                 request: request.clone(),
@@ -514,6 +515,17 @@ impl Engine {
                     .ok_or(Failure("permission_denied", "root is not approved"))?;
                 crate::git::set_grant(&self.db, root, linux::path(&request.path))?;
             }
+            ipc::GIT_HISTORY => {
+                let root = roots
+                    .iter()
+                    .find(|r| r.id == request.root && r.coverage != "revoked")
+                    .ok_or(Failure("permission_denied", "root is not approved"))?;
+                let limit = request
+                    .query
+                    .parse::<usize>()
+                    .map_err(|_| Failure("invalid_request", "invalid Git history limit"))?;
+                crate::git::set_history_limit(&self.db, root, limit)?;
+            }
             ipc::ROOT_SHELL => {
                 let enable = match request.query.as_str() {
                     "on" => 1,
@@ -594,6 +606,7 @@ impl Engine {
                     notebook_outputs: request.notebook_outputs,
                     shell_search: false,
                     git_metadata: None,
+                    git_history_limit: 1000,
                     generation: 0,
                     last_scan: 0,
                     coverage: "pending".into(),

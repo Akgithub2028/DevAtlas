@@ -1,10 +1,14 @@
 fn main() {
     let mut args = std::env::args_os().skip(1);
     if args.next().is_some_and(|arg| arg == "--git-worker") {
-        let result = args
-            .next()
+        let path = args.next();
+        let limit = args.next().and_then(|s| s.to_str()?.parse().ok());
+        let result = path
+            .zip(limit)
             .filter(|_| args.next().is_none())
-            .is_some_and(|path| devatlas::git::worker_main(std::path::Path::new(&path)).is_ok());
+            .is_some_and(|(path, limit)| {
+                devatlas::git::worker_main(std::path::Path::new(&path), limit).is_ok()
+            });
         std::process::exit(if result { 0 } else { 1 });
     }
     if std::env::args_os().skip(1).any(|arg| arg != "--foreground") {

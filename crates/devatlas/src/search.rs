@@ -229,7 +229,7 @@ impl Query {
                     match token.split_once(':') {
                         Some((
                             key @ ("name" | "path" | "kind" | "ext" | "project" | "after"
-                            | "before" | "symbol" | "import" | "key"),
+                            | "before" | "symbol" | "import" | "key" | "repo"),
                             value,
                         )) => {
                             if value.is_empty() {
@@ -285,14 +285,37 @@ pub(crate) fn run(storage: &Storage, req: &Request, budget: &RequestBudget) -> R
         {
             if req.shell_only
                 || !req.cursor.is_empty()
-                || query.filters.iter().any(|f| f.key != "kind")
+                || query
+                    .filters
+                    .iter()
+                    .any(|f| !matches!(f.key.as_str(), "kind" | "repo"))
             {
                 return Err(Failure(
                     "unsupported",
-                    "Git history supports workspace and root scope",
+                    "Git history supports workspace, root and repository scope",
                 ));
             }
-            return crate::git::search(&db, req, &query.terms, budget);
+            let repo = query
+                .filters
+                .iter()
+                .find(|f| f.key == "repo")
+                .map(|f| f.value.as_str());
+            let generation = db.scalar(
+                "SELECT value FROM settings WHERE key='policy_generation'",
+                &[],
+            )?;
+            let response = crate::git::search(&db, repo, req, &query.terms, budget)?;
+            if db.scalar(
+                "SELECT value FROM settings WHERE key='policy_generation'",
+                &[],
+            )? != generation
+            {
+                return Err(Failure(
+                    "stale_cursor",
+                    "root policy changed, restart this search",
+                ));
+            }
+            return Ok(response);
         }
         if req.mode >= ipc::SEMANTIC {
             return semantic(storage, &db, req, &query, budget);
@@ -492,7 +515,7 @@ fn candidate_query(
         let value = filter.value.to_lowercase();
         let part = match filter.key.as_str() {
             "name" => projection::term(fields.name_exact, &value),
-            "path" => projection::term(fields.path_prefix, &value),
+            "path" | "repo" => projection::term(fields.path_prefix, &value),
             "kind" => projection::term(fields.kind, &value),
             "ext" => projection::term(fields.ext, value.trim_start_matches('.')),
             "project" => continue,
@@ -1405,7 +1428,7 @@ fn vector_hit(
             let value = filter.value.to_lowercase();
             match filter.key.as_str() {
                 "name" => row.text(14) == value,
-                "path" => std::path::Path::new(&row.text(13)).starts_with(&value),
+                "path" | "repo" => std::path::Path::new(&row.text(13)).starts_with(&value),
                 "kind" => row.text(8) == value,
                 "ext" => row.text(23) == value.trim_start_matches('.'),
                 "project" => root.workspace == filter.value,

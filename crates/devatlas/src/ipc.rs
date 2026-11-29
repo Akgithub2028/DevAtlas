@@ -27,6 +27,7 @@ pub const PREVIEW: u64 = 11;
 pub const ENRICHMENT: u64 = 12;
 pub const ROOT_SHELL: u64 = 13;
 pub const ROOT_GIT: u64 = 14;
+pub const GIT_HISTORY: u64 = 15;
 
 pub const LEXICAL: u64 = 0;
 pub const LITERAL: u64 = 1;
